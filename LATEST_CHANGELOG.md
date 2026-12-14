@@ -1,7 +1,6 @@
-## v1.13.2-pre.4 (prerelease)
+## v1.13.2-pre.5 (prerelease)
 
-Changes since v1.13.2-pre.3:
+Changes since v1.13.2-pre.4:
 
-- Bump the system group with 1 update (dependabot[bot])
-- Bump the microsoft group with 2 updates (dependabot[bot])
+- Bump Testably.Abstractions.Testing from 8.1.2 to 8.1.3 (dependabot[bot])
 
