@@ -160,6 +160,15 @@ internal sealed class StubUpstream : HttpMessageHandler
 		};
 	}
 
+	/// <summary>Gets or sets the body a refused lock change answers with.</summary>
+	public string LockChangeFailureBody { get; set; } = """{"message":"already locked"}""";
+
+	/// <summary>
+	/// Gets or sets the status a throttled lock change answers with: 429, or 403 as GitHub answers a
+	/// secondary rate limit.
+	/// </summary>
+	public HttpStatusCode ThrottleStatus { get; set; } = HttpStatusCode.TooManyRequests;
+
 	/// <summary>Gets or sets the status an individual lock change answers with.</summary>
 	public HttpStatusCode LockChangeStatus { get; set; } = HttpStatusCode.Created;
 
@@ -194,7 +203,7 @@ internal sealed class StubUpstream : HttpMessageHandler
 			{
 				ThrottleLockChanges--;
 
-				HttpResponseMessage throttled = new(HttpStatusCode.TooManyRequests)
+				HttpResponseMessage throttled = new(ThrottleStatus)
 				{
 					Content = new StringContent("""{"message":"slow down"}""", Encoding.UTF8, "application/json"),
 				};
@@ -211,7 +220,7 @@ internal sealed class StubUpstream : HttpMessageHandler
 		{
 			return new HttpResponseMessage(LockChangeStatus)
 			{
-				Content = new StringContent("""{"message":"already locked"}""", Encoding.UTF8, "application/json"),
+				Content = new StringContent(LockChangeFailureBody, Encoding.UTF8, "application/json"),
 			};
 		}
 

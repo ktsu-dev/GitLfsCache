@@ -120,6 +120,26 @@ public class LockFanOutTests
 	}
 
 	[TestMethod]
+	public async Task Conflict_CarriesUpstreamsLockSoTheCallerLearnsWhoHoldsIt()
+	{
+		// Without the owner, a client locking five hundred assets has to ask GET locks?path= about every
+		// conflict, which is the round trip the fan-out exists to remove.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.LockChangeStatus = HttpStatusCode.Conflict;
+		fixture.Upstream.LockChangeFailureBody =
+			"""{"lock":{"id":"1","path":"Content/B.uasset","owner":{"name":"someone else"}},"message":"already created lock"}""";
+
+		JsonArray results = await ResultsOfAsync(fixture, LockBody("Content/B.uasset"));
+
+		Assert.ContainsSingle(results);
+		Assert.IsFalse(results[0]!["ok"]!.GetValue<bool>());
+		Assert.AreEqual(409, results[0]!["status"]!.GetValue<int>());
+		Assert.AreEqual("already created lock", results[0]!["message"]!.GetValue<string>());
+		Assert.AreEqual("1", results[0]!["lock"]!["id"]!.GetValue<string>());
+		Assert.AreEqual("someone else", results[0]!["lock"]!["owner"]!["name"]!.GetValue<string>());
+	}
+
+	[TestMethod]
 	public async Task Throttling_IsWaitedOutAndTheCallRetried()
 	{
 		// GitHub answers a secondary rate limit with Retry-After. Honouring it is what stops a fan-out
@@ -195,6 +215,28 @@ public class LockFanOutTests
 
 		Assert.IsFalse(results[0]!["ok"]!.GetValue<bool>());
 		Assert.AreEqual(429, results[0]!["status"]!.GetValue<int>());
+		Assert.AreEqual(2, fixture.Upstream.LockChangeRequests, "the original attempt plus one retry");
+	}
+
+	[TestMethod]
+	public async Task PersistentSecondaryRateLimit_ReportsTheStatusUpstreamReturned()
+	{
+		// GitHub throttles with 403 and a Retry-After. Reporting a 429 it never sent misdescribes upstream.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(
+			new Dictionary<string, string?>(StringComparer.Ordinal)
+			{
+				["GitLfsCache:Locks:MaxFanOutRetries"] = "1",
+			});
+
+		fixture.Upstream.ThrottleStatus = HttpStatusCode.Forbidden;
+		fixture.Upstream.ThrottleLockChanges = 99;
+		fixture.Upstream.ThrottleRetryAfterSeconds = 0;
+
+		JsonArray results = await ResultsOfAsync(fixture, LockBody("a.uasset"));
+
+		Assert.IsFalse(results[0]!["ok"]!.GetValue<bool>());
+		Assert.AreEqual(403, results[0]!["status"]!.GetValue<int>());
+		Assert.AreEqual("upstream kept throttling this call", results[0]!["message"]!.GetValue<string>());
 		Assert.AreEqual(2, fixture.Upstream.LockChangeRequests, "the original attempt plus one retry");
 	}
 
