@@ -118,11 +118,23 @@ internal sealed class StubUpstream : HttpMessageHandler
 
 		if (path.EndsWith("/locks", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
 		{
+			if (UnreachableLockPath is string unreachable
+				&& body is not null
+				&& body.Contains($"\"path\":\"{unreachable}\"", StringComparison.Ordinal))
+			{
+				throw new HttpRequestException("Connection reset by peer");
+			}
+
 			return BuildLockChangeResponse(path);
 		}
 
 		if (path.EndsWith("/locks", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
 		{
+			if (LocksUnreachable)
+			{
+				throw new HttpRequestException("Connection refused");
+			}
+
 			return BuildLocksResponse(request.RequestUri!.Query);
 		}
 
@@ -159,6 +171,15 @@ internal sealed class StubUpstream : HttpMessageHandler
 			Content = new StringContent($"relayed {path}"),
 		};
 	}
+
+	/// <summary>
+	/// Gets or sets a path whose lock creation fails at the transport, standing in for a connection the
+	/// forge reset under load.
+	/// </summary>
+	public string? UnreachableLockPath { get; set; }
+
+	/// <summary>Gets or sets a value indicating whether the lock listing fails at the transport.</summary>
+	public bool LocksUnreachable { get; set; }
 
 	/// <summary>Gets or sets the status an individual lock change answers with.</summary>
 	public HttpStatusCode LockChangeStatus { get; set; } = HttpStatusCode.Created;
