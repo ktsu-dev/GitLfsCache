@@ -152,6 +152,55 @@ public class LockListCachingTests
 	}
 
 	[TestMethod]
+	[DataRow(HttpStatusCode.TooManyRequests, "Retry-After", "30", """{"message":"API rate limit exceeded"}""")]
+	[DataRow(HttpStatusCode.Unauthorized, "LFS-Authenticate", "Basic realm=\"GitHub\"", """{"message":"Bad credentials"}""")]
+	public async Task UpstreamRefusalOfAWalk_IsReturnedVerbatim(HttpStatusCode status, string header, string value, string body)
+	{
+		// A bare status throws away the part the client acts on: Retry-After to back off, LFS-Authenticate
+		// to prompt for credentials, and the message saying why.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.Locks.Add("a");
+		fixture.Upstream.LocksStatus = status;
+		fixture.Upstream.LocksFailureBody = body;
+		fixture.Upstream.LocksFailureHeaders[header] = value;
+
+		using HttpClient client = fixture.Client;
+		using HttpRequestMessage request = new(HttpMethod.Get, $"{LfsPath}/locks");
+		request.Headers.TryAddWithoutValidation("Authorization", Credential);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+
+		Assert.AreEqual(status, response.StatusCode);
+		Assert.IsTrue(response.Headers.TryGetValues(header, out IEnumerable<string>? values), $"{header} must reach the client");
+		Assert.AreEqual(value, string.Join(",", values));
+		Assert.AreEqual(body, await response.Content.ReadAsStringAsync());
+	}
+
+	[TestMethod]
+	public async Task UpstreamRefusalOfAProbe_IsReturnedVerbatim()
+	{
+		// The admission probe for a new credential against a warm snapshot is refused the same way.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.Locks.Add("a");
+
+		await ListLocksAsync(fixture, authorization: Credential);
+
+		fixture.Upstream.LocksStatus = HttpStatusCode.TooManyRequests;
+		fixture.Upstream.LocksFailureBody = """{"message":"slow down"}""";
+		fixture.Upstream.LocksFailureHeaders["Retry-After"] = "30";
+
+		using HttpClient client = fixture.Client;
+		using HttpRequestMessage request = new(HttpMethod.Get, $"{LfsPath}/locks");
+		request.Headers.TryAddWithoutValidation("Authorization", OtherCredential);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+
+		Assert.AreEqual(HttpStatusCode.TooManyRequests, response.StatusCode);
+		Assert.AreEqual(TimeSpan.FromSeconds(30), response.Headers.RetryAfter?.Delta);
+		Assert.AreEqual("""{"message":"slow down"}""", await response.Content.ReadAsStringAsync());
+	}
+
+	[TestMethod]
 	public async Task RefusedCredential_IsNotServedFromAnExistingSnapshot()
 	{
 		// The failure that matters most: one client warms the cache, then a credential upstream

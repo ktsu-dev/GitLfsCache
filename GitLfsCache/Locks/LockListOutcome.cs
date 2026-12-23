@@ -18,6 +18,9 @@ using System.Net;
 /// <param name="Status">Upstream's status, when refusing.</param>
 public sealed record LockListOutcome(LockListOutcomeKind Kind, LockSnapshot? Snapshot, HttpStatusCode? Status)
 {
+	/// <summary>Gets upstream's whole refusal, status, headers and body, when refusing.</summary>
+	public UpstreamRefusal? Refusal { get; init; }
+
 	/// <summary>Serve the listing from this snapshot.</summary>
 	/// <param name="snapshot">The snapshot to serve.</param>
 	/// <returns>The outcome.</returns>
@@ -28,11 +31,20 @@ public sealed record LockListOutcome(LockListOutcomeKind Kind, LockSnapshot? Sna
 	/// <returns>The outcome.</returns>
 	public static LockListOutcome Relay() => new(LockListOutcomeKind.Relay, null, null);
 
-	/// <summary>Return upstream's refusal to the client.</summary>
+	/// <summary>Return a refusal that carries only upstream's status to the client.</summary>
 	/// <param name="status">Upstream's status.</param>
 	/// <returns>The outcome.</returns>
 	public static LockListOutcome Refuse(HttpStatusCode status) =>
-		new(LockListOutcomeKind.Refuse, null, status);
+		Refuse(new UpstreamRefusal(status, [], ReadOnlyMemory<byte>.Empty));
+
+	/// <summary>Return upstream's refusal to the client.</summary>
+	/// <param name="refusal">Upstream's refusal, status, headers and body.</param>
+	/// <returns>The outcome.</returns>
+	public static LockListOutcome Refuse(UpstreamRefusal refusal)
+	{
+		Ensure.NotNull(refusal);
+		return new(LockListOutcomeKind.Refuse, null, refusal.Status) { Refusal = refusal };
+	}
 }
 
 /// <summary>

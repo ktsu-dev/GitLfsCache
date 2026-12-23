@@ -231,6 +231,12 @@ internal sealed class StubUpstream : HttpMessageHandler
 		};
 	}
 
+	/// <summary>Gets or sets the body a refused lock listing answers with.</summary>
+	public string LocksFailureBody { get; set; } = """{"message":"no"}""";
+
+	/// <summary>Gets the headers a refused lock listing answers with.</summary>
+	public Dictionary<string, string> LocksFailureHeaders { get; } = new(StringComparer.OrdinalIgnoreCase);
+
 	/// <summary>Gets or sets the status the lock listing answers with.</summary>
 	public HttpStatusCode LocksStatus { get; set; } = HttpStatusCode.OK;
 
@@ -255,10 +261,17 @@ internal sealed class StubUpstream : HttpMessageHandler
 	{
 		if (LocksStatus != HttpStatusCode.OK)
 		{
-			return new HttpResponseMessage(LocksStatus)
+			HttpResponseMessage refused = new(LocksStatus)
 			{
-				Content = new StringContent("""{"message":"no"}""", Encoding.UTF8, "application/json"),
+				Content = new StringContent(LocksFailureBody, Encoding.UTF8, "application/json"),
 			};
+
+			foreach ((string name, string value) in LocksFailureHeaders)
+			{
+				refused.Headers.TryAddWithoutValidation(name, value);
+			}
+
+			return refused;
 		}
 
 		Dictionary<string, string> parsed = query.TrimStart('?')

@@ -23,17 +23,29 @@ public sealed record LockRefreshResult(
 	HttpStatusCode? Status,
 	int LockCount)
 {
+	/// <summary>Gets upstream's whole refusal, status, headers and body, when it refused.</summary>
+	public UpstreamRefusal? Refusal { get; init; }
+
 	/// <summary>Builds a successful outcome.</summary>
 	/// <param name="snapshot">The assembled snapshot.</param>
 	/// <returns>The result.</returns>
 	public static LockRefreshResult Succeeded(LockSnapshot snapshot) =>
 		new(LockRefreshOutcome.Succeeded, snapshot, null, 0);
 
-	/// <summary>Builds an upstream refusal.</summary>
+	/// <summary>Builds an upstream refusal that carries only a status.</summary>
 	/// <param name="status">Upstream's status.</param>
 	/// <returns>The result.</returns>
 	public static LockRefreshResult Refused(HttpStatusCode status) =>
-		new(LockRefreshOutcome.Refused, null, status, 0);
+		Refused(new UpstreamRefusal(status, [], ReadOnlyMemory<byte>.Empty));
+
+	/// <summary>Builds an upstream refusal.</summary>
+	/// <param name="refusal">Upstream's refusal, to be returned to the client verbatim.</param>
+	/// <returns>The result.</returns>
+	public static LockRefreshResult Refused(UpstreamRefusal refusal)
+	{
+		Ensure.NotNull(refusal);
+		return new(LockRefreshOutcome.Refused, null, refusal.Status, 0) { Refusal = refusal };
+	}
 
 	/// <summary>Builds an outcome for a body that could not be understood.</summary>
 	/// <returns>The result.</returns>
