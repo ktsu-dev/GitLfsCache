@@ -284,6 +284,64 @@ public class LockListCachingTests
 		Assert.HasCount(2, (await ListLocksAsync(fixture))["locks"]!.AsArray());
 	}
 
+	private static async Task<JsonNode> ListLocksThroughAsync(ProxyFixture fixture, string lfsPath)
+	{
+		using HttpClient client = fixture.Client;
+		using HttpRequestMessage request = new(HttpMethod.Get, $"{lfsPath}/locks");
+		request.Headers.TryAddWithoutValidation("Authorization", Credential);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+
+		Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+		return (await response.Content.ReadFromJsonAsync<JsonNode>())!;
+	}
+
+	[TestMethod]
+	[DataRow("/github/Owner/Repo.git/info/lfs", DisplayName = "Different case")]
+	[DataRow("/github/owner/repo/info/lfs", DisplayName = "Without .git")]
+	public async Task CreatingALock_ThroughAnotherSpellingOfTheRepository_InvalidatesTheSnapshot(string spelling)
+	{
+		// Two artists whose lfs.url spells one repository differently. The one listing must see the
+		// other's lock at once, not after ListTtl, or it can start editing a file someone else holds
+		// (ktsu-dev/GitLfsCache#158).
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.Locks.Add("a");
+
+		Assert.HasCount(1, (await ListLocksAsync(fixture))["locks"]!.AsArray());
+
+		fixture.Upstream.Locks.Add("b");
+
+		using (HttpClient client = fixture.Client)
+		{
+			using HttpRequestMessage create = new(HttpMethod.Post, $"{spelling}/locks")
+			{
+				Content = new StringContent("""{"path":"b"}""", Encoding.UTF8, "application/vnd.git-lfs+json"),
+			};
+
+			create.Headers.TryAddWithoutValidation("Authorization", Credential);
+			using HttpResponseMessage created = await client.SendAsync(create);
+			Assert.IsTrue(created.IsSuccessStatusCode, $"{(int)created.StatusCode}");
+		}
+
+		Assert.HasCount(2, (await ListLocksAsync(fixture))["locks"]!.AsArray());
+	}
+
+	[TestMethod]
+	public async Task TwoSpellingsOfOneRepository_ShareOneWalk()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.LocksPageSize = 1;
+		fixture.Upstream.Locks.AddRange(FivePaths);
+
+		await ListLocksThroughAsync(fixture, LfsPath);
+		JsonNode second = await ListLocksThroughAsync(fixture, "/github/Owner/Repo/info/lfs");
+
+		// The second spelling is admitted under its own spelling, so it proves the credential with one
+		// page, but reads the snapshot the first walk filled rather than walking all five pages again.
+		Assert.HasCount(5, second["locks"]!.AsArray());
+		Assert.AreEqual(5 + 1, fixture.Upstream.LockPageRequests);
+	}
+
 	[TestMethod]
 	[DataRow("?refspec=refs/heads/main", "refspec=refs%2Fheads%2Fmain", DisplayName = "With a refspec")]
 	[DataRow("", null, DisplayName = "Without a refspec")]
