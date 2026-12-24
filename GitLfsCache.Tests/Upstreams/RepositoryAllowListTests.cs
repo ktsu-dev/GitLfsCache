@@ -2,6 +2,8 @@
 
 namespace ktsu.GitLfsCache.Tests.Upstreams;
 
+using System.Diagnostics;
+using System.Text.RegularExpressions;
 using ktsu.GitLfsCache.Configuration;
 using ktsu.GitLfsCache.Upstreams;
 using Microsoft.Extensions.Options;
@@ -133,5 +135,46 @@ public class RepositoryAllowListTests
 		RepositoryAllowList allowList = AllowList("studio/**");
 
 		Assert.IsTrue(allowList.IsAllowed("github", path));
+	}
+
+	[TestMethod]
+	[DataRow("studio/*-*.git/**", "/info/lfs/locks")]
+	[DataRow("studio/*-*-*/**", "")]
+	[DataRow("**/**/game.git/**", "/info/lfs/locks")]
+	public void IsAllowed_AdjacentWildcardsAgainstALongPath_IsRefusedQuickly(string pattern, string suffix)
+	{
+		// Adjacent unbounded runs used to backtrack polynomially on a path that fails to match, so an
+		// unauthenticated 8 KB request line ran the old 100 ms timeout out and escaped as a 500 (#183).
+		RepositoryAllowList allowList = AllowList(pattern);
+		string path = "studio/" + new string('-', 8000) + suffix;
+
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		bool allowed = allowList.IsAllowed("github", path);
+		stopwatch.Stop();
+
+		Assert.IsFalse(allowed);
+		Assert.IsLessThan(TimeSpan.FromMilliseconds(50), stopwatch.Elapsed, $"Matching took {stopwatch.Elapsed}");
+	}
+
+	[TestMethod]
+	public void IsAllowed_AdjacentWildcards_StillMatchWhatTheyDescribe()
+	{
+		RepositoryAllowList allowList = AllowList("studio/*-*.git/**", "**/**/game.git/**");
+
+		Assert.IsTrue(allowList.IsAllowed("github", "studio/a-b.git/info/lfs/locks"));
+		Assert.IsTrue(allowList.IsAllowed("github", "Studio/A-B.git/info/lfs/locks"));
+		Assert.IsFalse(allowList.IsAllowed("github", "studio/ab.git/info/lfs/locks"));
+		Assert.IsTrue(allowList.IsAllowed("github", "org/team/game.git/info/lfs/locks"));
+		Assert.IsFalse(allowList.IsAllowed("github", "org/game.git/info/lfs/locks"));
+	}
+
+	[TestMethod]
+	public void IsMatch_WhenTheMatchTimesOut_IsNoMatch()
+	{
+		// A match that runs out of time is refused like any unlisted path rather than escaping as a
+		// server error. A backtracking expression with a tiny timeout reaches that path on demand.
+		Regex slow = new("^(a+)+$", RegexOptions.None, TimeSpan.FromMilliseconds(1));
+
+		Assert.IsFalse(RepositoryAllowList.IsMatch(slow, new string('a', 40) + "!"));
 	}
 }

@@ -27,9 +27,10 @@ public sealed class RepositoryAllowList(IOptions<GitLfsCacheOptions> options) : 
 	/// How long a single match may run before it is abandoned.
 	/// </summary>
 	/// <remarks>
-	/// The translated patterns have no backtracking construct, so this cannot fire in practice. It is
-	/// set because a regular expression built from configuration and run against a request path is
-	/// exactly the shape that should carry a timeout.
+	/// The patterns are matched with <see cref="RegexOptions.NonBacktracking"/>, which runs in time
+	/// linear in the path, so this should not fire. It is kept because a regular expression built from
+	/// configuration and run against a request path is exactly the shape that should carry a timeout,
+	/// and <see cref="IsMatch"/> reads a timeout as no match.
 	/// </remarks>
 	private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(100);
 
@@ -62,7 +63,29 @@ public sealed class RepositoryAllowList(IOptions<GitLfsCacheOptions> options) : 
 
 		string candidate = path.Trim('/');
 
-		return patterns.Any(pattern => pattern.IsMatch(candidate));
+		return patterns.Any(pattern => IsMatch(pattern, candidate));
+	}
+
+	/// <summary>
+	/// Matches one translated pattern, reading a match that runs out of time as no match.
+	/// </summary>
+	/// <remarks>
+	/// This runs before any credential check, on a path an unauthenticated caller chose, so a match
+	/// that times out is refused like any unlisted path rather than escaping as a server error.
+	/// </remarks>
+	/// <param name="pattern">The translated pattern.</param>
+	/// <param name="candidate">The repository path, without surrounding slashes.</param>
+	/// <returns><see langword="true"/> when the pattern matched in time.</returns>
+	internal static bool IsMatch(Regex pattern, string candidate)
+	{
+		try
+		{
+			return pattern.IsMatch(candidate);
+		}
+		catch (RegexMatchTimeoutException)
+		{
+			return false;
+		}
 	}
 
 	/// <summary>
@@ -73,6 +96,12 @@ public sealed class RepositoryAllowList(IOptions<GitLfsCacheOptions> options) : 
 	/// back. Order matters: <c>**</c> is restored before <c>*</c>, otherwise the first star of a
 	/// double would be consumed as a single. Escaping produces <c>\*</c>, and the replacement for
 	/// <c>**</c> contains no backslash, so the second replacement cannot reach inside it.
+	/// <para>
+	/// Two wildcards in a row, as in <c>studio/*-*.git/**</c> or <c>**/**/game.git</c>, translate to
+	/// adjacent unbounded runs, which a backtracking engine takes polynomial time to reject on a long
+	/// path (#183). The expression is therefore built with <see cref="RegexOptions.NonBacktracking"/>,
+	/// whose matching time is linear in the path whatever the pattern.
+	/// </para>
 	/// </remarks>
 	/// <param name="pattern">The configured pattern.</param>
 	/// <returns>The compiled expression.</returns>
@@ -86,7 +115,7 @@ public sealed class RepositoryAllowList(IOptions<GitLfsCacheOptions> options) : 
 
 		return new Regex(
 			$"^{expression}$",
-			RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+			RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
 			MatchTimeout);
 	}
 }

@@ -118,11 +118,23 @@ internal sealed class StubUpstream : HttpMessageHandler
 
 		if (path.EndsWith("/locks", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
 		{
+			if (UnreachableLockPath is string unreachable
+				&& body is not null
+				&& body.Contains($"\"path\":\"{unreachable}\"", StringComparison.Ordinal))
+			{
+				throw new HttpRequestException("Connection reset by peer");
+			}
+
 			return BuildLockChangeResponse(path);
 		}
 
 		if (path.EndsWith("/locks", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
 		{
+			if (LocksUnreachable)
+			{
+				throw new HttpRequestException("Connection refused");
+			}
+
 			return BuildLocksResponse(request.RequestUri!.Query);
 		}
 
@@ -159,6 +171,15 @@ internal sealed class StubUpstream : HttpMessageHandler
 			Content = new StringContent($"relayed {path}"),
 		};
 	}
+
+	/// <summary>
+	/// Gets or sets a path whose lock creation fails at the transport, standing in for a connection the
+	/// forge reset under load.
+	/// </summary>
+	public string? UnreachableLockPath { get; set; }
+
+	/// <summary>Gets or sets a value indicating whether the lock listing fails at the transport.</summary>
+	public bool LocksUnreachable { get; set; }
 
 	/// <summary>Gets or sets the body a refused lock change answers with.</summary>
 	public string LockChangeFailureBody { get; set; } = """{"message":"already locked"}""";
@@ -240,6 +261,12 @@ internal sealed class StubUpstream : HttpMessageHandler
 		};
 	}
 
+	/// <summary>Gets or sets the body a refused lock listing answers with.</summary>
+	public string LocksFailureBody { get; set; } = """{"message":"no"}""";
+
+	/// <summary>Gets the headers a refused lock listing answers with.</summary>
+	public Dictionary<string, string> LocksFailureHeaders { get; } = new(StringComparer.OrdinalIgnoreCase);
+
 	/// <summary>Gets or sets the status the lock listing answers with.</summary>
 	public HttpStatusCode LocksStatus { get; set; } = HttpStatusCode.OK;
 
@@ -264,10 +291,17 @@ internal sealed class StubUpstream : HttpMessageHandler
 	{
 		if (LocksStatus != HttpStatusCode.OK)
 		{
-			return new HttpResponseMessage(LocksStatus)
+			HttpResponseMessage refused = new(LocksStatus)
 			{
-				Content = new StringContent("""{"message":"no"}""", Encoding.UTF8, "application/json"),
+				Content = new StringContent(LocksFailureBody, Encoding.UTF8, "application/json"),
 			};
+
+			foreach ((string name, string value) in LocksFailureHeaders)
+			{
+				refused.Headers.TryAddWithoutValidation(name, value);
+			}
+
+			return refused;
 		}
 
 		Dictionary<string, string> parsed = query.TrimStart('?')

@@ -306,6 +306,71 @@ public class LockFanOutTests
 	}
 
 	[TestMethod]
+	public async Task TransportErrorOnOneItem_IsReportedPerItemWithA200Overall()
+	{
+		// A connection reset is routine under load. It must cost the one item it hit, not turn the whole
+		// fan-out into a 500 that hides which of the other locks the caller now holds.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.UnreachableLockPath = "b.uasset";
+
+		JsonArray results = await ResultsOfAsync(fixture, LockBody("a.uasset", "b.uasset", "c.uasset"));
+
+		Assert.HasCount(3, results);
+		Assert.IsTrue(results[0]!["ok"]!.GetValue<bool>());
+		Assert.IsFalse(results[1]!["ok"]!.GetValue<bool>());
+		Assert.AreEqual(502, results[1]!["status"]!.GetValue<int>());
+		Assert.AreEqual("b.uasset", results[1]!["path"]!.GetValue<string>());
+		Assert.IsTrue(results[2]!["ok"]!.GetValue<bool>());
+		Assert.AreEqual(3, fixture.Upstream.LockChangeRequests, "a transport failure is not retried");
+	}
+
+	[TestMethod]
+	public async Task TransportErrorOnOneItem_StillInvalidatesTheSnapshot()
+	{
+		// The locks granted beside the failed item are real, and other editors must see them.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.Locks.Add("a");
+
+		using (HttpClient client = fixture.Client)
+		{
+			using HttpRequestMessage listing = new(HttpMethod.Get, $"{LfsPath}/locks");
+			listing.Headers.TryAddWithoutValidation("Authorization", Credential);
+			using HttpResponseMessage first = await client.SendAsync(listing);
+			Assert.AreEqual(HttpStatusCode.OK, first.StatusCode);
+		}
+
+		fixture.Upstream.Locks.Add("b");
+		fixture.Upstream.UnreachableLockPath = "c";
+		await ResultsOfAsync(fixture, LockBody("b", "c"));
+
+		using (HttpClient client = fixture.Client)
+		{
+			using HttpRequestMessage listing = new(HttpMethod.Get, $"{LfsPath}/locks");
+			listing.Headers.TryAddWithoutValidation("Authorization", Credential);
+			using HttpResponseMessage second = await client.SendAsync(listing);
+
+			JsonNode parsed = (await second.Content.ReadFromJsonAsync<JsonNode>())!;
+			Assert.HasCount(2, parsed["locks"]!.AsArray());
+		}
+	}
+
+	[TestMethod]
+	public async Task TransportErrorResolvingAnUnlockPath_IsReportedPerItemWithA200Overall()
+	{
+		// Unlock by path refreshes the listing to find the id. That refresh failing at the transport is
+		// the same per-item failure, not a thrown exception.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		fixture.Upstream.LocksUnreachable = true;
+
+		JsonArray results = await ResultsOfAsync(fixture, """{"operation":"unlock","paths":["a.uasset"]}""");
+
+		Assert.ContainsSingle(results);
+		Assert.IsFalse(results[0]!["ok"]!.GetValue<bool>());
+		Assert.AreEqual(502, results[0]!["status"]!.GetValue<int>());
+		Assert.AreEqual(0, fixture.Upstream.LockChangeRequests);
+	}
+
+	[TestMethod]
 	public async Task LocksDisabled_RefusesTheExtensionRatherThanRelayingIt()
 	{
 		// Upstream has no such endpoint, so relaying would turn a disabled feature into a confusing
