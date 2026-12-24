@@ -92,4 +92,25 @@ public class RepositoryAllowListEnforcementTests
 
 		Assert.AreEqual(unknownUpstream.StatusCode, unlisted.StatusCode);
 	}
+
+	[TestMethod]
+	public async Task LongPathAgainstAdjacentWildcards_IsRefusedWithoutReachingUpstream()
+	{
+		// An anonymous 8 KB path against a pattern with adjacent wildcards used to time the allow-list
+		// regex out and return 500 (#183). It must be refused like any unlisted path.
+		Dictionary<string, string?> settings = new(StringComparer.Ordinal)
+		{
+			["GitLfsCache:Upstreams:github:Repositories:0"] = "studio/*-*.git/**",
+		};
+
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(settings);
+
+		using HttpResponseMessage response = await SendAsync(
+			fixture,
+			HttpMethod.Get,
+			"/github/studio/" + new string('-', 8000) + "/info/lfs/locks");
+
+		Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+		Assert.IsEmpty(fixture.Upstream.Requests);
+	}
 }
