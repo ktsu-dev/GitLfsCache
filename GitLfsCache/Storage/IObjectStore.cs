@@ -70,6 +70,19 @@ public interface IObjectStore
 	/// <returns><see langword="true"/> when the object was deleted.</returns>
 	public bool TryDelete(StoredObject storedObject);
 
+	/// <summary>
+	/// Deletes a published object found to be damaged, so the request that found it can fetch it again.
+	/// </summary>
+	/// <remarks>
+	/// Takes the object's identity rather than a <see cref="StoredObject"/>, because the caller is a
+	/// request that has only the id, not a sweep that enumerated the file. The total is reduced by the
+	/// length on disk, which is what <see cref="RecomputeTotalBytes"/> counted for it.
+	/// </remarks>
+	/// <param name="upstream">The upstream key.</param>
+	/// <param name="oid">The object id.</param>
+	/// <returns><see langword="true"/> when the object was deleted.</returns>
+	public bool TryDiscard(string upstream, string oid);
+
 	/// <summary>Deletes a staging file, reporting rather than throwing on failure.</summary>
 	/// <param name="staged">The staging file to delete.</param>
 	/// <returns><see langword="true"/> when the file was deleted.</returns>
