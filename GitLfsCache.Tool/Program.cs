@@ -27,8 +27,15 @@ internal static class Program
 	/// <summary>The configuration key the <c>--store</c> flag overrides.</summary>
 	private const string StoreRootKey = "GitLfsCache:Store:Root";
 
+	/// <summary>The configuration path of the token key list.</summary>
+	internal const string TokenKeysPath = "GitLfsCache:TokenKeys";
+
 	/// <summary>The configuration key the <c>--token-key</c> flag overrides.</summary>
-	private const string TokenKeyKey = "GitLfsCache:TokenKeys:0";
+	/// <remarks>
+	/// Only the first entry is written, but the flag's source wins the whole list in
+	/// <see cref="ResolveWholeList"/>, so the flag replaces every configured key rather than the first.
+	/// </remarks>
+	private const string TokenKeyKey = TokenKeysPath + ":0";
 
 	/// <summary>The configuration key the <c>--port</c> flag overrides.</summary>
 	internal const string HttpEndpointUrlKey = "Kestrel:Endpoints:Http:Url";
@@ -213,8 +220,17 @@ internal static class Program
 		ApplyListenPort(builder.Configuration, overrides, port);
 		builder.Configuration.AddInMemoryCollection(overrides);
 
+		// Each list comes whole from one place: the --allow flags, else the highest-precedence source
+		// that sets it. Binding alone would merge the lists by index across sources (#184).
+		Dictionary<string, List<string>> resolvedAllowLists = ResolveAllowLists(builder.Configuration, allowLists);
+		List<string>? resolvedTokenKeys = ResolveWholeList(builder.Configuration, TokenKeysPath);
+
 		builder.Services.AddGitLfsCache(builder.Configuration);
-		builder.Services.PostConfigure<GitLfsCacheOptions>(options => ReplaceAllowLists(options, allowLists));
+		builder.Services.PostConfigure<GitLfsCacheOptions>(options =>
+		{
+			ReplaceAllowLists(options, resolvedAllowLists);
+			ReplaceTokenKeys(options, resolvedTokenKeys);
+		});
 
 		// Behind an ingress the request the proxy sees is not the URL the client used, so the scheme
 		// and host from the forwarded headers are what make derived transfer URLs correct. Without
@@ -374,6 +390,125 @@ internal static class Program
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Works out each upstream's allow-list as one value, taken whole from the source that wins it.
+	/// </summary>
+	/// <remarks>
+	/// Configuration merges arrays by index, so a <c>--config</c> file naming one pattern over an
+	/// <c>appsettings.json</c> naming two would bind the file's pattern and the second one from
+	/// <c>appsettings.json</c>, silently allowing what the operator left out of the file they passed
+	/// (#184). Here the last source that sets the list supplies all of it, and an <c>--allow</c> flag
+	/// for the upstream beats every source.
+	/// </remarks>
+	/// <param name="configuration">The configuration the options are bound from, with every source added.</param>
+	/// <param name="flagAllowLists">The patterns given for each upstream with <c>--allow</c>.</param>
+	/// <returns>Each upstream's resolved list, for <see cref="ReplaceAllowLists"/>.</returns>
+	internal static Dictionary<string, List<string>> ResolveAllowLists(
+		IConfigurationRoot configuration,
+		IReadOnlyDictionary<string, List<string>> flagAllowLists)
+	{
+		Dictionary<string, List<string>> resolved = new(StringComparer.OrdinalIgnoreCase);
+		string upstreamsPath = $"{GitLfsCacheOptions.SectionName}:Upstreams";
+
+		foreach (IConfigurationSection upstream in configuration.GetSection(upstreamsPath).GetChildren())
+		{
+			if (ResolveWholeList(configuration, $"{upstreamsPath}:{upstream.Key}:Repositories") is List<string> patterns)
+			{
+				resolved[upstream.Key] = patterns;
+			}
+		}
+
+		foreach ((string name, List<string> patterns) in flagAllowLists)
+		{
+			resolved[name] = patterns;
+		}
+
+		return resolved;
+	}
+
+	/// <summary>
+	/// Reads a list as one value from the highest-precedence configuration source that sets it.
+	/// </summary>
+	/// <remarks>
+	/// A later source otherwise overrides only the indexes it names, and every higher index from an
+	/// earlier source survives, so a list could never be shortened: a retired token key or a wider
+	/// allow-list pattern stayed in force with nothing at startup to say so (#184). A source that sets
+	/// the list to <c>[]</c>, <c>null</c> or a single value stores it at the list's own key with no
+	/// entries under it; it still wins the list rather than falling through to a source below.
+	/// </remarks>
+	/// <param name="configuration">The configuration, with every source added.</param>
+	/// <param name="path">The list's configuration path.</param>
+	/// <returns>The winning source's list, or <see langword="null"/> when no source sets it.</returns>
+	internal static List<string>? ResolveWholeList(IConfigurationRoot configuration, string path)
+	{
+		Ensure.NotNull(configuration);
+		Ensure.NotNull(path);
+
+		foreach (IConfigurationProvider provider in configuration.Providers.Reverse())
+		{
+			List<string> indexes = [.. provider.GetChildKeys([], path).Distinct(StringComparer.OrdinalIgnoreCase)];
+			if (indexes.Count == 0)
+			{
+				if (provider.TryGet(path, out string? value))
+				{
+					return string.IsNullOrEmpty(value) ? [] : [value];
+				}
+
+				continue;
+			}
+
+			// Array entries are keyed by their index; order them as the binder does, numerically.
+			indexes.Sort(CompareIndexes);
+
+			List<string> entries = [];
+			foreach (string index in indexes)
+			{
+				if (provider.TryGet($"{path}:{index}", out string? entry) && entry is not null)
+				{
+					entries.Add(entry);
+				}
+			}
+
+			return entries;
+		}
+
+		return null;
+	}
+
+	private static int CompareIndexes(string left, string right)
+	{
+		bool leftIsNumber = int.TryParse(left, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int leftNumber);
+		bool rightIsNumber = int.TryParse(right, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int rightNumber);
+		return (leftIsNumber, rightIsNumber) switch
+		{
+			(true, true) => leftNumber.CompareTo(rightNumber),
+			(true, false) => -1,
+			(false, true) => 1,
+			_ => string.CompareOrdinal(left, right),
+		};
+	}
+
+	/// <summary>
+	/// Replaces the bound token keys with the list taken whole from the source that wins it.
+	/// </summary>
+	/// <param name="options">The options as bound from configuration.</param>
+	/// <param name="tokenKeys">The resolved keys, or <see langword="null"/> when no source sets them.</param>
+	internal static void ReplaceTokenKeys(GitLfsCacheOptions options, List<string>? tokenKeys)
+	{
+		Ensure.NotNull(options);
+
+		if (tokenKeys is null)
+		{
+			return;
+		}
+
+		options.TokenKeys.Clear();
+		foreach (string key in tokenKeys)
+		{
+			options.TokenKeys.Add(key);
+		}
 	}
 
 	/// <summary>
