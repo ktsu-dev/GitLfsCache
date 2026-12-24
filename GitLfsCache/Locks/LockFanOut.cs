@@ -65,30 +65,36 @@ public sealed class LockFanOut(
 		// complete in whatever order upstream answers.
 		JsonObject?[] results = new JsonObject?[request.Targets.Count];
 
-		await Parallel.ForAsync(
-			0,
-			request.Targets.Count,
-			new ParallelOptions
-			{
-				MaxDegreeOfParallelism = options.Value.Locks.MaxFanOutConcurrency,
-				CancellationToken = cancellationToken,
-			},
-			async (index, token) =>
-			{
-				results[index] = await RunOneAsync(
-					request,
-					request.Targets[index],
-					key,
-					upstreamBase,
-					authorization,
-					token).ConfigureAwait(false);
-			}).ConfigureAwait(false);
-
-		// One lock changed means the listing is wrong, and a caller who just locked five hundred files
-		// is about to look at them.
-		if (results.Any(result => JsonValues.Bool(result?["ok"]) == true))
+		try
 		{
-			snapshots.Invalidate(key.Upstream, key.RepositoryPath);
+			await Parallel.ForAsync(
+				0,
+				request.Targets.Count,
+				new ParallelOptions
+				{
+					MaxDegreeOfParallelism = options.Value.Locks.MaxFanOutConcurrency,
+					CancellationToken = cancellationToken,
+				},
+				async (index, token) =>
+				{
+					results[index] = await RunOneAsync(
+						request,
+						request.Targets[index],
+						key,
+						upstreamBase,
+						authorization,
+						token).ConfigureAwait(false);
+				}).ConfigureAwait(false);
+		}
+		finally
+		{
+			// One lock changed means the listing is wrong, and a caller who just locked five hundred files
+			// is about to look at them. In a finally because a caller who disconnects part way through
+			// still leaves the locks already granted granted, and everyone else has to see them.
+			if (results.Any(result => JsonValues.Bool(result?["ok"]) == true))
+			{
+				snapshots.Invalidate(key.Upstream, key.RepositoryPath);
+			}
 		}
 
 		JsonArray array = [];
@@ -141,8 +147,15 @@ public sealed class LockFanOut(
 			{
 				// The snapshot may simply be older than the lock. One refresh, then one more look,
 				// before telling the caller a lock they can see does not exist.
-				await RefreshForResolutionAsync(key, upstreamBase, authorization, cancellationToken)
-					.ConfigureAwait(false);
+				try
+				{
+					await RefreshForResolutionAsync(key, upstreamBase, authorization, cancellationToken)
+						.ConfigureAwait(false);
+				}
+				catch (Exception exception) when (IsTransportFailure(exception, cancellationToken))
+				{
+					return Unreachable(target.Path, null);
+				}
 
 				id = ResolveId(key, target.Path!);
 			}
@@ -184,9 +197,14 @@ public sealed class LockFanOut(
 
 			using HttpRequestMessage message = Build(request, target, id, key, upstreamBase, authorization);
 
-			using HttpResponseMessage response = await upstreamClient
-				.SendAsync(message, cancellationToken)
-				.ConfigureAwait(false);
+			using HttpResponseMessage? response = await TrySendAsync(message, cancellationToken).ConfigureAwait(false);
+
+			if (response is null)
+			{
+				// Not retried: the call may have reached upstream before the connection failed, and a
+				// lock created that way would answer the retry with a conflict against the caller's own lock.
+				return Unreachable(target.Path, id);
+			}
 
 			if (TryGetThrottle(response, timeProvider.GetUtcNow(), out TimeSpan retryAfter))
 			{
@@ -200,15 +218,24 @@ public sealed class LockFanOut(
 					// Waiting that long would hold this request, and every other one to this upstream,
 					// far past any client's patience. Pause for the ceiling and answer this item now.
 					limiter.Throttle(key.Upstream, ceiling);
-					string refusal = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-					return Failure(target.Path, id, response.StatusCode, Describe(refusal, response.StatusCode));
+					string? refusal = await TryReadAsync(response, cancellationToken).ConfigureAwait(false);
+					return refusal is null
+						? Unreachable(target.Path, id)
+						: Failure(target.Path, id, response.StatusCode, Describe(refusal, response.StatusCode));
 				}
 
 				limiter.Throttle(key.Upstream, retryAfter);
 				continue;
 			}
 
-			string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+			string? body = await TryReadAsync(response, cancellationToken).ConfigureAwait(false);
+
+			if (body is null)
+			{
+				// The answer was cut off, so whether upstream applied the change is unknown. Say so
+				// rather than guess from a status line.
+				return Unreachable(target.Path, id);
+			}
 
 			if (!response.IsSuccessStatusCode)
 			{
@@ -225,6 +252,58 @@ public sealed class LockFanOut(
 			HttpStatusCode.TooManyRequests,
 			"upstream kept throttling this call");
 	}
+
+	/// <summary>
+	/// Sends one call upstream, or returns null when upstream cannot be reached.
+	/// </summary>
+	private async Task<HttpResponseMessage?> TrySendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
+	{
+		try
+		{
+			return await upstreamClient.SendAsync(message, cancellationToken).ConfigureAwait(false);
+		}
+		catch (Exception exception) when (IsTransportFailure(exception, cancellationToken))
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Reads a response body, or returns null when the connection fails part way through it.
+	/// </summary>
+	private static async Task<string?> TryReadAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+	{
+		try
+		{
+			return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+		}
+		catch (Exception exception) when (IsTransportFailure(exception, cancellationToken))
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Reads whether an exception is upstream being unreachable, as opposed to the caller going away.
+	/// </summary>
+	/// <remarks>
+	/// A cancellation is a transport failure only when the request's own token was not cancelled: that
+	/// is an HttpClient timeout. A cancelled token is the client disconnecting, which must still stop
+	/// the fan-out.
+	/// </remarks>
+	private static bool IsTransportFailure(Exception exception, CancellationToken cancellationToken) =>
+		exception is HttpRequestException or IOException
+		|| (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested);
+
+	/// <summary>
+	/// The per-item answer for a call that never got a complete answer from upstream.
+	/// </summary>
+	/// <remarks>
+	/// Reported per item rather than thrown, because one reset connection must not turn the whole
+	/// fan-out into a 500 and discard the locks upstream already granted.
+	/// </remarks>
+	private static JsonObject Unreachable(string? path, string? id) =>
+		Failure(path, id, HttpStatusCode.BadGateway, "upstream could not be reached");
 
 	private static HttpRequestMessage Build(
 		LockFanOutRequest request,
