@@ -102,7 +102,7 @@ public sealed class LockListService(
 		if (probe.Outcome == LockRefreshOutcome.Refused)
 		{
 			metrics.RecordLockAdmissionRejected(key.Upstream);
-			return LockListOutcome.Refuse(probe.Status!.Value);
+			return LockListOutcome.Refuse(probe.Refusal!);
 		}
 
 		if (probe.Outcome != LockRefreshOutcome.Succeeded)
@@ -162,7 +162,7 @@ public sealed class LockListService(
 			case LockRefreshOutcome.Refused:
 				metrics.RecordLockRefreshFailure(key.Upstream);
 				ticket.Complete(published: false);
-				return LockListOutcome.Refuse(result.Status!.Value);
+				return LockListOutcome.Refuse(result.Refusal!);
 
 			default:
 				metrics.RecordLockRefreshFailure(key.Upstream);

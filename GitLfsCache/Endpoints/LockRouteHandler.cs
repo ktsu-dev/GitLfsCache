@@ -59,8 +59,14 @@ internal sealed class LockRouteHandler(
 		switch (outcome.Kind)
 		{
 			case LockListOutcomeKind.Refuse:
-				// Upstream's own refusal, not a proxy interpretation of it.
-				context.Response.StatusCode = (int)outcome.Status!.Value;
+				// Upstream's own refusal, not a proxy interpretation of it: its body says why, and its
+				// Retry-After and LFS-Authenticate headers tell git-lfs to back off or to ask for credentials.
+				using (HttpResponseMessage refusal = (outcome.Refusal
+					?? new UpstreamRefusal(outcome.Status!.Value, [], ReadOnlyMemory<byte>.Empty)).ToResponse())
+				{
+					await UpstreamRelay.CopyResponseAsync(refusal, context, cancellationToken).ConfigureAwait(false);
+				}
+
 				return;
 
 			case LockListOutcomeKind.Serve:

@@ -66,7 +66,7 @@ public sealed class LockListRefresher(
 
 		return response.IsSuccessStatusCode
 			? LockRefreshResult.Succeeded(new LockSnapshot([], timeProvider.GetUtcNow()))
-			: LockRefreshResult.Refused(response.StatusCode);
+			: LockRefreshResult.Refused(await UpstreamRefusal.ReadAsync(response, cancellationToken).ConfigureAwait(false));
 	}
 
 	/// <inheritdoc />
@@ -98,7 +98,8 @@ public sealed class LockListRefresher(
 
 			if (!response.IsSuccessStatusCode)
 			{
-				return LockRefreshResult.Refused(response.StatusCode);
+				return LockRefreshResult.Refused(
+					await UpstreamRefusal.ReadAsync(response, cancellationToken).ConfigureAwait(false));
 			}
 
 			string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
