@@ -29,6 +29,30 @@ public class StagingHandleTests
 		Assert.IsTrue(sink.FlushedToDisk);
 	}
 
+	[TestMethod]
+	public async Task CloseAsync_OnAPlainFileStream_LeavesTheWrittenBytesInTheFile()
+	{
+		string file = Path.Combine(Path.GetTempPath(), $"gitlfscache-staging-{Guid.NewGuid():N}.tmp");
+
+		try
+		{
+			FileStream sink = new(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+
+			await using (StagingHandle handle = new(new MockFileSystem(), file.As<AbsoluteFilePath>(), sink))
+			{
+				await handle.Stream.WriteAsync(new byte[] { 1, 2, 3 });
+				await handle.CloseAsync(CancellationToken.None);
+				handle.MarkPublished();
+			}
+
+			CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(file));
+		}
+		finally
+		{
+			File.Delete(file);
+		}
+	}
+
 	private sealed class RecordingFileStream() : FileSystemStream(new MemoryStream(), "staging.tmp", isAsync: false)
 	{
 		public bool FlushedToDisk { get; private set; }
