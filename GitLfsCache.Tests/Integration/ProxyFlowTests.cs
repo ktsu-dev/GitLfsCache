@@ -384,6 +384,60 @@ public class ProxyFlowTests
 	}
 
 	[TestMethod]
+	public async Task Download_RangeRequestOnAHit_CountsOnlyTheBytesSent()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("0123456789abcdefghijklmnopqrstuvwxyz");
+		string href = await WarmAsync(fixture, content, oid);
+		using HttpClient client = fixture.Client;
+
+		using HttpRequestMessage request = new(HttpMethod.Get, href);
+		request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(30, null);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+		byte[] body = await response.Content.ReadAsByteArrayAsync();
+
+		Assert.AreEqual(HttpStatusCode.PartialContent, response.StatusCode);
+		Assert.AreEqual(6, body.Length);
+		Assert.AreEqual(1, fixture.Meters.Count("gitlfscache.hits", "github"));
+		Assert.AreEqual(6, fixture.Meters.Total("gitlfscache.cache_bytes_served", "github"), "A resumed download sends only the rest of the object");
+	}
+
+	[TestMethod]
+	public async Task Download_UnsatisfiableRangeOnAHit_IsNotCountedAsAHit()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("too short for that range");
+		string href = await WarmAsync(fixture, content, oid);
+		using HttpClient client = fixture.Client;
+
+		using HttpRequestMessage request = new(HttpMethod.Get, href);
+		request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1000, 2000);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+
+		Assert.AreEqual(HttpStatusCode.RequestedRangeNotSatisfiable, response.StatusCode);
+		Assert.AreEqual(0, fixture.Meters.Count("gitlfscache.hits", "github"));
+		Assert.AreEqual(0, fixture.Meters.Total("gitlfscache.cache_bytes_served", "github"));
+	}
+
+	[TestMethod]
+	public async Task Download_HitWithoutARange_CountsTheWholeObject()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("whole object please");
+		string href = await WarmAsync(fixture, content, oid);
+		using HttpClient client = fixture.Client;
+
+		using HttpResponseMessage response = await client.GetAsync(href);
+		_ = await response.Content.ReadAsByteArrayAsync();
+
+		Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+		Assert.AreEqual(1, fixture.Meters.Count("gitlfscache.hits", "github"));
+		Assert.AreEqual(content.Length, fixture.Meters.Total("gitlfscache.cache_bytes_served", "github"));
+	}
+
+	[TestMethod]
 	public async Task Download_HitWithoutARange_ReturnsTheWholeObjectAndAdvertisesRanges()
 	{
 		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
