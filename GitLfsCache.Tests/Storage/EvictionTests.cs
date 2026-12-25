@@ -70,7 +70,7 @@ public sealed class EvictionTests : IDisposable
 
 		StagingHandle handle = store.OpenStaging("github");
 		await handle.Stream.WriteAsync(content, CancellationToken.None);
-		Assert.IsTrue(await store.PublishAsync(handle, "github", oid, CancellationToken.None));
+		Assert.AreEqual(PublishOutcome.Published, await store.PublishAsync(handle, "github", oid, CancellationToken.None));
 
 		return oid;
 	}

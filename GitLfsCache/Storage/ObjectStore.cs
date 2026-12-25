@@ -112,7 +112,7 @@ public sealed class ObjectStore(
 	}
 
 	/// <inheritdoc />
-	public async Task<bool> PublishAsync(
+	public async Task<PublishOutcome> PublishAsync(
 		StagingHandle handle,
 		string upstream,
 		string oid,
@@ -123,7 +123,7 @@ public sealed class ObjectStore(
 		if (!IsValidUpstream(upstream) || !IsValidOid(oid))
 		{
 			await handle.DisposeAsync().ConfigureAwait(false);
-			return false;
+			return PublishOutcome.InvalidKey;
 		}
 
 		// Read the digest before closing, then release the write handle so the rename is not blocked.
@@ -137,14 +137,14 @@ public sealed class ObjectStore(
 		{
 			StoreLog.DiscardedIncompleteObject(logger, upstream, oid);
 			await handle.DisposeAsync().ConfigureAwait(false);
-			return false;
+			return PublishOutcome.Incomplete;
 		}
 
 		if (!string.Equals(digest, oid, StringComparison.OrdinalIgnoreCase))
 		{
 			StoreLog.DiscardedMismatchedObject(logger, upstream, digest, oid);
 			await handle.DisposeAsync().ConfigureAwait(false);
-			return false;
+			return PublishOutcome.DigestMismatch;
 		}
 
 		AbsoluteFilePath destination = ObjectPath(upstream, oid);
@@ -158,7 +158,7 @@ public sealed class ObjectStore(
 				// Another request published the same content first. Content addressing makes the two
 				// byte-identical, so the winner stands and this copy is dropped.
 				await handle.DisposeAsync().ConfigureAwait(false);
-				return true;
+				return PublishOutcome.AlreadyPresent;
 			}
 
 			long size = fileSystem.FileInfo.New(handle.Path).Length;
@@ -166,7 +166,7 @@ public sealed class ObjectStore(
 			handle.MarkPublished();
 			Touch(upstream, oid);
 			Interlocked.Add(ref _totalBytes, size);
-			return true;
+			return PublishOutcome.Published;
 		}
 		catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
 		{
@@ -180,12 +180,12 @@ public sealed class ObjectStore(
 			if (fileSystem.File.Exists(destination))
 			{
 				await handle.DisposeAsync().ConfigureAwait(false);
-				return true;
+				return PublishOutcome.AlreadyPresent;
 			}
 
 			StoreLog.CouldNotPublishObject(logger, failure, oid, upstream);
 			await handle.DisposeAsync().ConfigureAwait(false);
-			return false;
+			return PublishOutcome.StoreError;
 		}
 	}
 

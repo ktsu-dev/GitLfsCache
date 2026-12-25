@@ -317,15 +317,11 @@ internal sealed class ObjectRouteHandler(
 			// rejected would serve bytes no one can verify against the real remote.
 			if (staging is not null && response.IsSuccessStatusCode && teed.SinkIsLive)
 			{
-				if (await store.PublishAsync(staging, route.Upstream, token.Oid, cancellationToken)
-					.ConfigureAwait(false))
-				{
-					metrics.RecordStored(route.Upstream);
-				}
-				else
-				{
-					metrics.RecordVerificationFailure(route.Upstream);
-				}
+				PublishOutcome outcome = await store
+					.PublishAsync(staging, route.Upstream, token.Oid, cancellationToken)
+					.ConfigureAwait(false);
+
+				RecordPublish(route.Upstream, outcome);
 			}
 
 			await UpstreamRelay.CopyResponseAsync(response, context, cancellationToken).ConfigureAwait(false);
@@ -420,20 +416,12 @@ internal sealed class ObjectRouteHandler(
 
 			metrics.RecordMiss(route.Upstream, streamed);
 
-			bool published = await store
+			PublishOutcome outcome = await store
 				.PublishAsync(staging, route.Upstream, token.Oid, cancellationToken)
 				.ConfigureAwait(false);
 
-			if (published)
-			{
-				metrics.RecordStored(route.Upstream);
-			}
-			else
-			{
-				metrics.RecordVerificationFailure(route.Upstream);
-			}
-
-			return published;
+			RecordPublish(route.Upstream, outcome);
+			return outcome.IsStored();
 		}
 	}
 
@@ -501,6 +489,29 @@ internal sealed class ObjectRouteHandler(
 
 		token = decoded;
 		return true;
+	}
+
+	// Only content that hashed to the wrong id is a verification failure. A short staging file or a
+	// failed rename is the store failing to keep good bytes, usually a full or unwritable volume, and
+	// counting it as a verification failure would send an operator looking for upstream corruption.
+	private void RecordPublish(string upstream, PublishOutcome outcome)
+	{
+		switch (outcome)
+		{
+			case PublishOutcome.Published:
+			case PublishOutcome.AlreadyPresent:
+				metrics.RecordStored(upstream);
+				break;
+			case PublishOutcome.DigestMismatch:
+				metrics.RecordVerificationFailure(upstream);
+				break;
+			case PublishOutcome.Incomplete:
+			case PublishOutcome.StoreError:
+			case PublishOutcome.InvalidKey:
+			default:
+				metrics.RecordStoreWriteFailure(upstream);
+				break;
+		}
 	}
 
 	// ASP.NET Core's range processing answers a Range with 206 and Content-Range, an unsatisfiable
