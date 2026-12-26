@@ -35,6 +35,16 @@ public sealed class GitLfsCacheOptionsValidator : IValidateOptions<GitLfsCacheOp
 	public static readonly TimeSpan MaxWaitTimeoutLimit = TimeSpan.FromDays(1);
 
 	/// <summary>
+	/// The longest <see cref="GitLfsCacheOptions.TokenLifetime"/>, <see cref="StoreOptions.StagingMaxAge"/>
+	/// and <see cref="LocksOptions.AdmissionTtl"/> may be. Each is added to or subtracted from the current
+	/// time, so a "never" value such as <see cref="TimeSpan.MaxValue"/> passed validation and then threw
+	/// from that arithmetic: every batch returned 500, or the maintenance sweep faulted and stopped the
+	/// host (ktsu-dev/GitLfsCache#153). A hundred years is far longer than any real use and far short of
+	/// the roughly two thousand years left before <see cref="DateTimeOffset"/> overflows.
+	/// </summary>
+	public static readonly TimeSpan MaxLifetimeLimit = TimeSpan.FromDays(36_500);
+
+	/// <summary>
 	/// The longest <see cref="StoreOptions.MaintenanceInterval"/> may be: the longest period a
 	/// <see cref="PeriodicTimer"/> accepts. A longer one made the maintenance service fault as it
 	/// started, which stops the host (ktsu-dev/GitLfsCache#149).
@@ -132,9 +142,9 @@ public sealed class GitLfsCacheOptionsValidator : IValidateOptions<GitLfsCacheOp
 			}
 		}
 
-		if (options.TokenLifetime <= TimeSpan.Zero)
+		if (options.TokenLifetime <= TimeSpan.Zero || options.TokenLifetime > MaxLifetimeLimit)
 		{
-			failures.Add($"{GitLfsCacheOptions.SectionName}:TokenLifetime must be greater than zero.");
+			failures.Add($"{GitLfsCacheOptions.SectionName}:TokenLifetime must be greater than zero and at most {MaxLifetimeLimit}.");
 		}
 	}
 
@@ -186,9 +196,9 @@ public sealed class GitLfsCacheOptionsValidator : IValidateOptions<GitLfsCacheOp
 				$"{GitLfsCacheOptions.SectionName}:Store:LowWaterMark must be greater than zero and less than one, but was {store.LowWaterMark}.");
 		}
 
-		if (store.StagingMaxAge <= TimeSpan.Zero)
+		if (store.StagingMaxAge <= TimeSpan.Zero || store.StagingMaxAge > MaxLifetimeLimit)
 		{
-			failures.Add($"{GitLfsCacheOptions.SectionName}:Store:StagingMaxAge must be greater than zero.");
+			failures.Add($"{GitLfsCacheOptions.SectionName}:Store:StagingMaxAge must be greater than zero and at most {MaxLifetimeLimit}.");
 		}
 
 		if (store.MaintenanceInterval <= TimeSpan.Zero || store.MaintenanceInterval > MaxMaintenanceIntervalLimit)
@@ -212,9 +222,9 @@ public sealed class GitLfsCacheOptionsValidator : IValidateOptions<GitLfsCacheOp
 			failures.Add($"{GitLfsCacheOptions.SectionName}:Locks:ListTtl must be greater than zero.");
 		}
 
-		if (locks.AdmissionTtl <= TimeSpan.Zero)
+		if (locks.AdmissionTtl <= TimeSpan.Zero || locks.AdmissionTtl > MaxLifetimeLimit)
 		{
-			failures.Add($"{GitLfsCacheOptions.SectionName}:Locks:AdmissionTtl must be greater than zero.");
+			failures.Add($"{GitLfsCacheOptions.SectionName}:Locks:AdmissionTtl must be greater than zero and at most {MaxLifetimeLimit}.");
 		}
 
 		// A listing older than the authorization proving it may be read would mean serving data that
