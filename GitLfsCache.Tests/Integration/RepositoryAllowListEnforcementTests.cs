@@ -100,6 +100,24 @@ public class RepositoryAllowListEnforcementTests
 	};
 
 	[TestMethod]
+	[DataRow("POST", "/github/studio/%252E%252E/anyorg/repo.git/info/lfs/objects/batch")]
+	[DataRow("GET", "/github/studio/%252E%252E/anyorg/repo.git/info/lfs/objects/" + Oid)]
+	[DataRow("GET", "/github/studio/%252E%252E/anyorg/repo.git/info/lfs/locks")]
+	[DataRow("GET", "/github/studio/%252E%252E/anyorg/repo.git/info/lfs/somewhere")]
+	public async Task DoubleEncodedDotSegment_UnderAListedPrefix_IsRefusedWithoutReachingUpstream(string method, string path)
+	{
+		// studio/%2E%2E/anyorg/repo.git matches studio/**, but Uri turns it into anyorg/repo.git while
+		// building the upstream URL, so the request would reach a repository the allow-list refuses
+		// (issue #123). The client sends the path through a real server, which decodes it once.
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(AllowStudioOnly());
+
+		using HttpResponseMessage response = await SendAsync(fixture, new HttpMethod(method), path);
+
+		Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+		Assert.IsEmpty(fixture.Upstream.Requests);
+	}
+
+	[TestMethod]
 	public async Task ListedRepository_ReachesUpstream()
 	{
 		await using ProxyFixture fixture = await ProxyFixture.StartAsync(AllowStudioOnly());

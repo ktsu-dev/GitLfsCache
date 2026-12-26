@@ -253,4 +253,32 @@ public class LfsRouteParserTests
 		Assert.IsFalse(LfsRouteParser.TryParse(path, out LfsRoute? route), $"Parsed '{path}'.");
 		Assert.IsNull(route);
 	}
+
+	[TestMethod]
+	[DataRow("/github/studio/%2E%2E/anyorg/repo.git/info/lfs/objects/batch")]
+	[DataRow("/github/studio/%2e%2e/anyorg/repo.git/info/lfs/objects/batch")]
+	[DataRow("/github/studio/.%2E/anyorg/repo.git/info/lfs/locks")]
+	[DataRow("/github/studio/%2E./anyorg/repo.git/info/lfs/locks")]
+	[DataRow("/github/studio/%2E/repo.git/info/lfs/objects/batch")]
+	[DataRow("/github/studio/%252E%252E/anyorg/repo.git/info/lfs/objects/batch")]
+	[DataRow("/github/%2E%2E")]
+	public void TryParse_PercentEncodedDotSegment_IsRefused(string path)
+	{
+		// Kestrel decodes the request path once, so a client sending %252E%252E arrives here as %2E%2E.
+		// Uri decodes that again while building the upstream URL and then removes the dot segment, so the
+		// request would reach a repository other than the one the allow-list approved (issue #123).
+		Assert.IsFalse(LfsRouteParser.TryParse(path, out LfsRoute? route), $"Parsed '{path}'.");
+		Assert.IsNull(route);
+	}
+
+	[TestMethod]
+	[DataRow("/github/owner/repo%2Ename.git/info/lfs/objects/batch", "owner/repo%2Ename.git/info/lfs/objects/batch")]
+	[DataRow("/github/owner/...git/info/lfs/locks", "owner/...git/info/lfs/locks")]
+	[DataRow("/github/owner/%2E%2E%2E/info/lfs/locks", "owner/%2E%2E%2E/info/lfs/locks")]
+	public void TryParse_SegmentThatOnlyContainsDots_IsNotRefused(string path, string expectedRelayPath)
+	{
+		// Only a segment that decodes to exactly "." or ".." is a dot segment.
+		Assert.IsTrue(LfsRouteParser.TryParse(path, out LfsRoute? route), $"Refused '{path}'.");
+		Assert.AreEqual(expectedRelayPath, route.RelayPath);
+	}
 }

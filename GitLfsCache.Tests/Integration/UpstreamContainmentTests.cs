@@ -184,4 +184,32 @@ public class UpstreamContainmentTests
 		Assert.AreEqual(StatusCodes.Status404NotFound, context.Response.StatusCode);
 		Assert.IsEmpty(fixture.Upstream.Requests);
 	}
+
+	/// <summary>
+	/// A client sending <c>%252E%252E</c> arrives as the segment <c>%2E%2E</c>, because Kestrel decodes
+	/// <c>Request.Path</c> once. <see cref="Uri"/> decodes it again while building the upstream URL and
+	/// then removes the dot segment, so each of these would otherwise reach <c>/otherorg/...</c>
+	/// (issue #123).
+	/// </summary>
+	[TestMethod]
+	[DataRow("POST", "/github/myproject/%252E%252E/%252E%252E/otherorg/repo/info/lfs/objects/batch", true)]
+	[DataRow("GET", "/github/myproject/%252E%252E/%252E%252E/otherorg/repo/info/lfs/objects/" + ObjectId, false)]
+	[DataRow("GET", "/github/myproject/%252E%252E/%252E%252E/otherorg/repo/info/lfs/locks", false)]
+	[DataRow("GET", "/github/myproject/%252E%252E/%252E%252E/otherorg/repo/info/lfs/somewhere", false)]
+	public async Task DoubleEncodedDotSegment_IsRefusedWithoutAnUpstreamRequest(string method, string path, bool batch)
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(PrefixedUpstream());
+
+		HttpContext context = await SendAsync(
+			fixture,
+			method,
+			PathString.FromUriComponent(path),
+			batch ? EmptyBatch : null);
+
+		Assert.AreEqual(StatusCodes.Status404NotFound, context.Response.StatusCode);
+		Assert.IsEmpty(fixture.Upstream.Requests);
+	}
+
+	private const string ObjectId =
+		"0000000000000000000000000000000000000000000000000000000000000000";
 }

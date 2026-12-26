@@ -74,7 +74,13 @@ public static class LfsRouteParser
 		// prefix is a tenancy boundary for the documented Azure DevOps shape
 		// (https://dev.azure.com/myorg), and no legitimate repository path contains a segment that
 		// is "." or "..", because git cannot name one.
-		if (segments.Any(segment => segment is "." or ".."))
+		//
+		// That includes a percent-encoded one. Kestrel decodes the request path once, so a client
+		// sending %252E%252E arrives here as %2E%2E, and Uri decodes that again before it removes dot
+		// segments. Matching only the literal spelling let such a path pass the allow-list as
+		// studio/%2E%2E/anyorg/repo.git and then reach anyorg/repo.git, or climb above the base URL's
+		// prefix (issue #123).
+		if (segments.Any(IsDotSegment))
 		{
 			return false;
 		}
@@ -183,6 +189,31 @@ public static class LfsRouteParser
 		}
 
 		return new LfsRoute(LfsRouteKind.Relay, upstream, string.Empty, Oid: null, relayPath);
+	}
+
+	/// <summary>
+	/// Reports whether a segment is "." or "..", however many times it was percent-encoded.
+	/// </summary>
+	/// <remarks>
+	/// Decoding repeats until nothing changes, rather than once to match what <see cref="Uri"/> does
+	/// today, so the guard does not depend on how many decoding passes lie between here and the wire.
+	/// Each pass that changes the text makes it shorter, so the loop ends.
+	/// </remarks>
+	private static bool IsDotSegment(string segment)
+	{
+		string decoded = segment;
+		while (decoded.Contains('%', StringComparison.Ordinal))
+		{
+			string next = Uri.UnescapeDataString(decoded);
+			if (next == decoded)
+			{
+				break;
+			}
+
+			decoded = next;
+		}
+
+		return decoded is "." or "..";
 	}
 
 	/// <summary>
