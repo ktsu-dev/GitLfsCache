@@ -375,6 +375,85 @@ public class GitLfsCacheOptionsValidatorTests
 		Assert.IsNotNull(timer);
 	}
 
+	[TestMethod]
+	[DataRow("TokenLifetime", DisplayName = "token lifetime")]
+	[DataRow("Store:StagingMaxAge", DisplayName = "staging max age")]
+	[DataRow("Locks:AdmissionTtl", DisplayName = "admission TTL")]
+	public void Validate_LifetimeOptionOfTimeSpanMaxValue_FailsNamingTheLimit(string setting)
+	{
+		GitLfsCacheOptions options = Valid();
+		SetLifetimeOption(options, setting, TimeSpan.MaxValue);
+
+		ValidateOptionsResult result = Validate(options);
+
+		Assert.IsFalse(result.Succeeded, $"{setting} of TimeSpan.MaxValue passed validation, then overflows DateTimeOffset arithmetic");
+		Assert.IsNotNull(result.FailureMessage);
+		Assert.Contains(setting, result.FailureMessage);
+		Assert.Contains(GitLfsCacheOptionsValidator.MaxLifetimeLimit.ToString(), result.FailureMessage);
+	}
+
+	[TestMethod]
+	[DataRow("TokenLifetime", DisplayName = "token lifetime")]
+	[DataRow("Store:StagingMaxAge", DisplayName = "staging max age")]
+	[DataRow("Locks:AdmissionTtl", DisplayName = "admission TTL")]
+	public void Validate_LifetimeOptionJustPastItsLimit_Fails(string setting)
+	{
+		GitLfsCacheOptions options = Valid();
+		SetLifetimeOption(options, setting, GitLfsCacheOptionsValidator.MaxLifetimeLimit + TimeSpan.FromTicks(1));
+
+		ValidateOptionsResult result = Validate(options);
+
+		Assert.IsFalse(result.Succeeded);
+		Assert.IsNotNull(result.FailureMessage);
+		Assert.Contains(setting, result.FailureMessage);
+	}
+
+	[TestMethod]
+	[DataRow("TokenLifetime", DisplayName = "token lifetime")]
+	[DataRow("Store:StagingMaxAge", DisplayName = "staging max age")]
+	[DataRow("Locks:AdmissionTtl", DisplayName = "admission TTL")]
+	public void Validate_LifetimeOptionAtItsLimit_Succeeds(string setting)
+	{
+		GitLfsCacheOptions options = Valid();
+		SetLifetimeOption(options, setting, GitLfsCacheOptionsValidator.MaxLifetimeLimit);
+
+		ValidateOptionsResult result = Validate(options);
+
+		Assert.IsTrue(result.Succeeded, result.FailureMessage);
+	}
+
+	[TestMethod]
+	public void LifetimeLimit_FitsTheDateArithmeticItFeeds()
+	{
+		// BatchRewriter adds TokenLifetime to now, CredentialAdmission adds AdmissionTtl to now, and
+		// StoreMaintenanceService subtracts StagingMaxAge from now (ktsu-dev/GitLfsCache#153).
+		DateTimeOffset now = TimeProvider.System.GetUtcNow();
+
+		DateTimeOffset expiry = now.Add(GitLfsCacheOptionsValidator.MaxLifetimeLimit);
+		DateTimeOffset cutoff = now - GitLfsCacheOptionsValidator.MaxLifetimeLimit;
+
+		Assert.IsGreaterThan(now, expiry);
+		Assert.IsLessThan(now, cutoff);
+	}
+
+	private static void SetLifetimeOption(GitLfsCacheOptions options, string setting, TimeSpan value)
+	{
+		switch (setting)
+		{
+			case "TokenLifetime":
+				options.TokenLifetime = value;
+				break;
+			case "Store:StagingMaxAge":
+				options.Store.StagingMaxAge = value;
+				break;
+			case "Locks:AdmissionTtl":
+				options.Locks.AdmissionTtl = value;
+				break;
+			default:
+				throw new ArgumentOutOfRangeException(nameof(setting), setting, "Not a lifetime option");
+		}
+	}
+
 	private static TimeSpan LimitOf(string setting) => setting == "Store:MaintenanceInterval"
 		? GitLfsCacheOptionsValidator.MaxMaintenanceIntervalLimit
 		: GitLfsCacheOptionsValidator.MaxWaitTimeoutLimit;
