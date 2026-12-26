@@ -482,4 +482,48 @@ public class ObjectStoreTests
 			Exception? exception,
 			Func<TState, Exception?, string> formatter) => Events.Add(eventId.Id);
 	}
+
+	[TestMethod]
+	public async Task TryDiscard_StoredObject_DeletesItAndReducesTheTotalByItsLengthOnDisk()
+	{
+		(ObjectStore store, MockFileSystem fileSystem, _) = Create();
+		string oid = await StoreAsync(store, "github", "damaged after a crash");
+		string path = store.Enumerate().Single().Path.ToString();
+
+		// What a crash can leave behind, counted as the restart after it would count it.
+		await fileSystem.File.WriteAllBytesAsync(path, new byte[3]);
+		store.RecomputeTotalBytes();
+
+		Assert.IsTrue(store.TryDiscard("github", oid));
+		Assert.IsFalse(store.Exists("github", oid));
+		Assert.AreEqual(0, store.TotalBytes);
+	}
+
+	[TestMethod]
+	public void TryDiscard_ObjectNotStored_ReturnsFalse()
+	{
+		(ObjectStore store, _, _) = Create();
+		(_, string oid) = Content("never stored");
+
+		Assert.IsFalse(store.TryDiscard("github", oid));
+		Assert.AreEqual(0, store.TotalBytes);
+	}
+
+	[TestMethod]
+	[DataRow("", "0000000000000000000000000000000000000000000000000000000000000000", DisplayName = "No upstream")]
+	[DataRow("github", "../escape", DisplayName = "Not an object id")]
+	public void TryDiscard_InvalidIdentity_ReturnsFalse(string upstream, string oid)
+	{
+		(ObjectStore store, _, _) = Create();
+
+		Assert.IsFalse(store.TryDiscard(upstream, oid));
+	}
+
+	[TestMethod]
+	public void NullObjectStore_TryDiscard_HasNothingToDiscard()
+	{
+		(_, string oid) = Content("metadata only");
+
+		Assert.IsFalse(new NullObjectStore().TryDiscard("github", oid));
+	}
 }

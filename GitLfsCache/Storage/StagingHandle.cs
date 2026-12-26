@@ -21,6 +21,7 @@ public sealed class StagingHandle : IAsyncDisposable
 {
 	private readonly IFileSystem _fileSystem;
 	private readonly HashingStream _stream;
+	private readonly Action? _forceToDisk;
 	private readonly Action<AbsoluteFilePath>? _onClosed;
 	private bool _published;
 	private bool _disposed;
@@ -28,6 +29,7 @@ public sealed class StagingHandle : IAsyncDisposable
 	internal StagingHandle(IFileSystem fileSystem, AbsoluteFilePath path, Stream sink, Action<AbsoluteFilePath>? onClosed = null)
 	{
 		_fileSystem = fileSystem;
+		_forceToDisk = ForceToDiskFor(sink);
 		_stream = new HashingStream(sink);
 		_onClosed = onClosed;
 		Path = path;
@@ -54,10 +56,30 @@ public sealed class StagingHandle : IAsyncDisposable
 	/// <summary>Marks the staging file as published so disposal leaves it alone.</summary>
 	internal void MarkPublished() => _published = true;
 
-	/// <summary>Flushes and closes the underlying file so it can be renamed.</summary>
+	/// <summary>
+	/// Returns how to force a sink's data to disk, or null when it is not a file.
+	/// </summary>
+	/// <remarks>
+	/// Synchronous because there is no asynchronous fsync: <see cref="Stream.FlushAsync()"/> only
+	/// empties the stream's buffer into the OS.
+	/// </remarks>
+	private static Action? ForceToDiskFor(Stream sink) => sink switch
+	{
+		FileSystemStream file => () => file.Flush(flushToDisk: true),
+		FileStream file => () => file.Flush(flushToDisk: true),
+		_ => null,
+	};
+
+	/// <summary>Flushes the file to disk and closes it so it can be renamed.</summary>
+	/// <remarks>
+	/// Flushing the stream only hands the bytes to the OS. The publish that follows is a rename, and a
+	/// crash or power loss soon after it can leave the renamed file empty or truncated unless the data
+	/// was forced to disk first (ktsu-dev/GitLfsCache#165).
+	/// </remarks>
 	internal async ValueTask CloseAsync(CancellationToken cancellationToken)
 	{
 		await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+		_forceToDisk?.Invoke();
 		await _stream.DisposeAsync().ConfigureAwait(false);
 
 		// Nothing is writing to the file once its stream is closed, so the guard lifts here rather

@@ -135,6 +135,31 @@ internal sealed class ObjectRouteHandler(
 	}
 
 	/// <summary>
+	/// Opens the stored copy of an object, or returns null when there is none or it is damaged.
+	/// </summary>
+	/// <remarks>
+	/// A copy whose length is not the size the token carries cannot be the object: a crash or power
+	/// loss soon after a publish can leave the rename on disk without the data. It is discarded, so
+	/// the request goes on as a miss and the fetch replaces it, rather than serving it as a hit, which
+	/// would also refresh its access time and keep it from ever being evicted (ktsu-dev/GitLfsCache#165).
+	/// </remarks>
+	private Stream? OpenIntact(string upstream, HrefToken token, out long length)
+	{
+		Stream? cached = store.OpenRead(upstream, token.Oid, out length);
+
+		if (cached is null || length == token.Size)
+		{
+			return cached;
+		}
+
+		cached.Dispose();
+		EndpointLog.DamagedObjectDiscarded(logger, token.Oid, upstream, length, token.Size);
+		store.TryDiscard(upstream, token.Oid);
+		length = 0;
+		return null;
+	}
+
+	/// <summary>
 	/// Serves an object, from the store when it is there and from upstream when it is not.
 	/// </summary>
 	/// <param name="context">The request context.</param>
@@ -153,7 +178,7 @@ internal sealed class ObjectRouteHandler(
 
 		string range = context.Request.Headers.Range.ToString();
 
-		Stream? cached = store.OpenRead(route.Upstream, token.Oid, out long length);
+		Stream? cached = OpenIntact(route.Upstream, token, out long length);
 
 		if (cached is not null)
 		{
@@ -204,7 +229,7 @@ internal sealed class ObjectRouteHandler(
 
 				long nowLength = 0;
 				Stream? nowCached = published
-					? store.OpenRead(route.Upstream, token.Oid, out nowLength)
+					? OpenIntact(route.Upstream, token, out nowLength)
 					: null;
 
 				if (nowCached is not null)

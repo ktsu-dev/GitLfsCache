@@ -168,6 +168,37 @@ public class ProxyFlowTests
 	}
 
 	[TestMethod]
+	[DataRow(0, DisplayName = "Emptied")]
+	[DataRow(5, DisplayName = "Truncated")]
+	public async Task Download_StoredObjectShorterThanItsSize_IsRefetchedAndRepairedInsteadOfServed(int keptBytes)
+	{
+		// What a crash or power loss can leave behind shortly after a publish: the rename survived but
+		// the data did not. Serving it would fail every client that asks, for good, because each hit
+		// refreshes its access time and keeps it from being evicted (ktsu-dev/GitLfsCache#165).
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("survives the crash only in name");
+		fixture.Upstream.AddObject(oid, content);
+
+		JsonNode firstBatch = await PostBatchAsync(fixture, "download", oid, content.Length);
+		using HttpClient client = fixture.Client;
+		await client.GetByteArrayAsync(Relative(HrefOf(firstBatch, "download")));
+
+		string stored = fixture.Store.Enumerate().Single(entry => entry.Oid == oid).Path.ToString();
+		await fixture.FileSystem.File.WriteAllBytesAsync(stored, content[..keptBytes]);
+
+		// The restart after the crash recomputes the total from what is on disk.
+		fixture.Store.RecomputeTotalBytes();
+
+		JsonNode secondBatch = await PostBatchAsync(fixture, "download", oid, content.Length);
+		byte[] body = await client.GetByteArrayAsync(Relative(HrefOf(secondBatch, "download")));
+
+		CollectionAssert.AreEqual(content, body);
+		Assert.AreEqual(2, fixture.Upstream.FetchCount(oid), "the damaged copy is a miss, not a hit");
+		CollectionAssert.AreEqual(content, await fixture.FileSystem.File.ReadAllBytesAsync(stored), "the store holds the repaired object");
+		Assert.AreEqual(content.Length, fixture.Store.TotalBytes);
+	}
+
+	[TestMethod]
 	public async Task Download_UpstreamKeyCasingDiffers_SharesOneCacheUnderTheConfiguredKey()
 	{
 		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
