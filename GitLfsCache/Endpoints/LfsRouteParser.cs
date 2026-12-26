@@ -51,6 +51,16 @@ public static class LfsRouteParser
 			return false;
 		}
 
+		// A '?' or '#' is refused too. Kestrel decodes %3F and %23 into Request.Path, and the allow-list
+		// matches the whole path, but Uri reads the first '?' as the start of the query and the first '#'
+		// as the start of the fragment while building the upstream URL. The allow-list would approve one
+		// path and upstream would be asked about a shorter one (issue #90). No git or forge repository
+		// path contains either character.
+		if (path.AsSpan().IndexOfAny('?', '#') >= 0)
+		{
+			return false;
+		}
+
 		string[] segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
 		if (segments.Length == 0)
