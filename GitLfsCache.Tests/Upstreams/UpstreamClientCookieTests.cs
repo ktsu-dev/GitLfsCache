@@ -106,9 +106,11 @@ public class UpstreamClientCookieTests
 			}
 			catch (HttpListenerException)
 			{
+				// Expected: Stop() fails the GetContextAsync the serve loop is waiting on.
 			}
 			catch (ObjectDisposedException)
 			{
+				// Expected: Close() disposes the listener under that same pending GetContextAsync.
 			}
 		}
 
