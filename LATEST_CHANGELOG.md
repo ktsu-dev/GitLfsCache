@@ -1,10 +1,7 @@
-## v1.14.1 (patch)
+## v1.14.2 (patch)
 
-Changes since v1.14.0:
+Changes since v1.14.1:
 
-- Set fsGroup on the k8s StatefulSet so block-storage volumes are writable (Claude)
-- Say why the test upstream's teardown ignores its two exceptions (Claude)
-- Refuse a request path containing a decoded ? or # [patch] (Claude)
-- Leave .gitignore as main has it (Claude)
-- Keep no cookie jar on the upstream client [patch] (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/gitlfscache-123-encoded-dot-segments (Claude)
+- Refuse a percent-encoded dot segment in a request path [patch] (Claude)
 
