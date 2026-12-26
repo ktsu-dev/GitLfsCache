@@ -241,6 +241,20 @@ public class LfsRouteParserTests
 	}
 
 	[TestMethod]
+	[DataRow("/github/evil/secret.git/info/lfs/objects/batch?/game.git/info/lfs/objects/batch")]
+	[DataRow("/github/studio/game.git#-tools.git/info/lfs/objects/batch")]
+	[DataRow("/github/owner/repo.git/info/lfs/locks?cursor=1")]
+	[DataRow("/github/owner/repo.git/info/lfs/somewhere#x")]
+	public void TryParse_QuestionMarkOrHash_IsRefused(string path)
+	{
+		// Kestrel decodes %3F and %23 into Request.Path. The allow-list matched the whole path, but Uri
+		// reads the first ? as the start of the query and the first # as the start of the fragment, so
+		// upstream was asked about a shorter path than the one approved (issue #90).
+		Assert.IsFalse(LfsRouteParser.TryParse(path, out LfsRoute? route), $"Parsed '{path}'.");
+		Assert.IsNull(route);
+	}
+
+	[TestMethod]
 	[DataRow("/github/studio/%2E%2E/anyorg/repo.git/info/lfs/objects/batch")]
 	[DataRow("/github/studio/%2e%2e/anyorg/repo.git/info/lfs/objects/batch")]
 	[DataRow("/github/studio/.%2E/anyorg/repo.git/info/lfs/locks")]
