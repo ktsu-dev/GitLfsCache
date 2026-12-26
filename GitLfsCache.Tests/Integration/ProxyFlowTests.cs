@@ -9,8 +9,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using ktsu.GitLfsCache.Observability;
+using ktsu.GitLfsCache.Storage;
+using ktsu.GitLfsCache.Tests.Storage;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 [TestClass]
@@ -225,6 +229,59 @@ public class ProxyFlowTests
 		Assert.IsFalse(
 			fixture.Store.Exists("github", oid),
 			"Content that did not hash to the object id must never enter the store.");
+		Assert.AreEqual(1, fixture.Meters.Total("gitlfscache.verification_failures", "github"));
+		Assert.AreEqual(0, fixture.Meters.Total("gitlfscache.store_write_failures", "github"));
+	}
+
+	[TestMethod]
+	public async Task Download_StagingWriteFailsPartWay_IsAStoreWriteFailureNotAVerificationFailure()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(
+			configureServices: (services, fileSystem) =>
+			{
+				services.RemoveAll<IObjectStore>();
+				services.AddSingleton<IObjectStore>(provider => new FullDiskStagingStore(
+					ActivatorUtilities.CreateInstance<ObjectStore>(provider),
+					fileSystem,
+					Path.Combine(ProxyFixture.StoreRoot, "github", "staging")));
+			});
+		byte[] content = new byte[256 * 1024];
+		new Random(125).NextBytes(content);
+		string oid = Convert.ToHexStringLower(SHA256.HashData(content));
+		fixture.Upstream.AddObject(oid, content);
+
+		JsonNode batch = await PostBatchAsync(fixture, "download", oid, content.Length);
+		using HttpClient client = fixture.Client;
+		using HttpResponseMessage response = await client.GetAsync(Relative(HrefOf(batch, "download")));
+
+		Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+		CollectionAssert.AreEqual(content, await response.Content.ReadAsByteArrayAsync(), "The client still gets every byte.");
+		Assert.IsFalse(fixture.Store.Exists("github", oid));
+		Assert.AreEqual(0, fixture.Meters.Total("gitlfscache.verification_failures", "github"), "A failed write says nothing about the content.");
+		Assert.AreEqual(1, fixture.Meters.Total("gitlfscache.store_write_failures", "github"));
+	}
+
+	[TestMethod]
+	public async Task Download_VerifiedObjectCannotBeMovedIntoPlace_IsAStoreWriteFailureNotAVerificationFailure()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("verified but homeless");
+		fixture.Upstream.AddObject(oid, content);
+
+		// A file where the object's fan-out directory belongs makes creating it throw an IOException.
+		string fanOut = Path.Combine(ProxyFixture.StoreRoot, "github", "objects", oid[..2]);
+		fixture.FileSystem.Directory.CreateDirectory(fanOut);
+		await fixture.FileSystem.File.WriteAllTextAsync(Path.Combine(fanOut, oid[2..4]), "not a directory");
+
+		JsonNode batch = await PostBatchAsync(fixture, "download", oid, content.Length);
+		using HttpClient client = fixture.Client;
+		using HttpResponseMessage response = await client.GetAsync(Relative(HrefOf(batch, "download")));
+
+		Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+		CollectionAssert.AreEqual(content, await response.Content.ReadAsByteArrayAsync());
+		Assert.IsFalse(fixture.Store.Exists("github", oid));
+		Assert.AreEqual(0, fixture.Meters.Total("gitlfscache.verification_failures", "github"), "A failed rename says nothing about the content.");
+		Assert.AreEqual(1, fixture.Meters.Total("gitlfscache.store_write_failures", "github"));
 	}
 
 	[TestMethod]

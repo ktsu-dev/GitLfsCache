@@ -35,6 +35,7 @@ public sealed class CacheMetrics : IDisposable
 	private readonly Counter<long> _objectsStored;
 	private readonly Counter<long> _verificationFailures;
 	private readonly Counter<long> _stagingFailures;
+	private readonly Counter<long> _storeWriteFailures;
 	private readonly Counter<long> _coalescedWaits;
 	private readonly Counter<long> _bytesEvicted;
 	private readonly Counter<long> _objectsEvicted;
@@ -69,6 +70,7 @@ public sealed class CacheMetrics : IDisposable
 		_objectsStored = _meter.CreateCounter<long>("gitlfscache.objects_stored", unit: ObjectUnit, description: "Objects verified and published to the store.");
 		_verificationFailures = _meter.CreateCounter<long>("gitlfscache.verification_failures", unit: ObjectUnit, description: "Transfers whose content did not hash to the expected object id.");
 		_stagingFailures = _meter.CreateCounter<long>("gitlfscache.staging_failures", unit: ObjectUnit, description: "Transfers relayed without caching because the store could not open a staging file.");
+		_storeWriteFailures = _meter.CreateCounter<long>("gitlfscache.store_write_failures", unit: ObjectUnit, description: "Transfers relayed without caching because the store could not write or publish the staging file.");
 		_coalescedWaits = _meter.CreateCounter<long>("gitlfscache.coalesced_waits", unit: RequestUnit, description: "Requests that waited for another request's fetch instead of fetching themselves.");
 		_bytesEvicted = _meter.CreateCounter<long>("gitlfscache.bytes_evicted", unit: "By", description: "Bytes deleted from the local store by eviction sweeps.");
 		_objectsEvicted = _meter.CreateCounter<long>("gitlfscache.objects_evicted", unit: ObjectUnit, description: "Objects deleted from the local store by eviction sweeps.");
@@ -132,6 +134,17 @@ public sealed class CacheMetrics : IDisposable
 	/// <param name="upstream">The upstream key, recorded as a tag.</param>
 	public void RecordStagingFailure(string upstream) =>
 		_stagingFailures.Add(1, new KeyValuePair<string, object?>("upstream", upstream));
+
+	/// <summary>Records a transfer the store failed to keep after its staging file was opened.</summary>
+	/// <remarks>
+	/// A staging write that failed part way (a full disk, an I/O error) or a verified file that could not
+	/// be moved into place. Clients are still served every byte, so like
+	/// <see cref="RecordStagingFailure"/> this is the only sign the store has stopped keeping objects.
+	/// It is deliberately not a verification failure, which says the content itself was wrong.
+	/// </remarks>
+	/// <param name="upstream">The upstream key, recorded as a tag.</param>
+	public void RecordStoreWriteFailure(string upstream) =>
+		_storeWriteFailures.Add(1, new KeyValuePair<string, object?>("upstream", upstream));
 
 	/// <summary>Records a request that waited for another request's fetch.</summary>
 	/// <param name="upstream">The upstream key, recorded as a tag.</param>

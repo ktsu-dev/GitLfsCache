@@ -39,8 +39,11 @@ public interface IObjectStore
 	/// <param name="upstream">The upstream key.</param>
 	/// <param name="oid">The expected object id.</param>
 	/// <param name="cancellationToken">Cancellation token.</param>
-	/// <returns><see langword="true"/> when the content hashed to <paramref name="oid"/>.</returns>
-	public Task<bool> PublishAsync(
+	/// <returns>
+	/// What happened to the content: whether it is now stored, and if not, whether the content was
+	/// wrong or the store failed to keep it.
+	/// </returns>
+	public Task<PublishOutcome> PublishAsync(
 		StagingHandle handle,
 		string upstream,
 		string oid,
