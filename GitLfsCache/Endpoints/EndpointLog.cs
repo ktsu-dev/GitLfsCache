@@ -86,4 +86,10 @@ internal static partial class EndpointLog
 		Level = LogLevel.Warning,
 		Message = "Could not open a staging file for {Oid} under upstream '{Upstream}'; the transfer is relayed without caching.")]
 	public static partial void StagingUnavailable(ILogger logger, Exception exception, string oid, string upstream);
+
+	[LoggerMessage(
+		EventId = 2013,
+		Level = LogLevel.Warning,
+		Message = "Stored copy of {Oid} under upstream '{Upstream}' is {Actual} bytes, not {Expected}; it is discarded and fetched again.")]
+	public static partial void DamagedObjectDiscarded(ILogger logger, string oid, string upstream, long actual, long expected);
 }

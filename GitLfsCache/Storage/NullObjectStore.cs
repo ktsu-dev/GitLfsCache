@@ -58,6 +58,9 @@ public sealed class NullObjectStore : IObjectStore
 	public bool TryDelete(StoredObject storedObject) => false;
 
 	/// <inheritdoc />
+	public bool TryDiscard(string upstream, string oid) => false;
+
+	/// <inheritdoc />
 	public bool TryDeleteStaging(StagedFile staged) => false;
 
 	/// <inheritdoc />
