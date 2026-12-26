@@ -160,10 +160,9 @@ internal sealed class ObjectRouteHandler(
 			await using (cached.ConfigureAwait(false))
 			{
 				store.Touch(route.Upstream, token.Oid);
-				metrics.RecordHit(route.Upstream, length);
 				EndpointLog.ServedFromCache(logger, token.Oid, route.Upstream);
 
-				await ServeFromStoreAsync(context, cached).ConfigureAwait(false);
+				await ServeHitAsync(context, cached, route.Upstream, length).ConfigureAwait(false);
 			}
 
 			return;
@@ -212,8 +211,7 @@ internal sealed class ObjectRouteHandler(
 					await using (nowCached.ConfigureAwait(false))
 					{
 						store.Touch(route.Upstream, token.Oid);
-						metrics.RecordHit(route.Upstream, nowLength);
-						await ServeFromStoreAsync(context, nowCached).ConfigureAwait(false);
+						await ServeHitAsync(context, nowCached, route.Upstream, nowLength).ConfigureAwait(false);
 					}
 
 					return;
@@ -501,6 +499,29 @@ internal sealed class ObjectRouteHandler(
 
 		token = decoded;
 		return true;
+	}
+
+	// A hit is recorded once the response is chosen, so it counts what was sent rather than the whole
+	// object: range processing answers a resumed download with 206 and only the requested bytes, and
+	// an unsatisfiable range with 416 and none, which is not a hit at all.
+	private async Task ServeHitAsync(HttpContext context, Stream cached, string upstream, long length)
+	{
+		try
+		{
+			await ServeFromStoreAsync(context, cached).ConfigureAwait(false);
+		}
+		finally
+		{
+			if (context.Response.StatusCode != StatusCodes.Status416RangeNotSatisfiable)
+			{
+				long served = context.Response.StatusCode == StatusCodes.Status206PartialContent
+					&& context.Response.ContentLength is long partial
+						? partial
+						: length;
+
+				metrics.RecordHit(upstream, served);
+			}
+		}
 	}
 
 	// ASP.NET Core's range processing answers a Range with 206 and Content-Range, an unsatisfiable
