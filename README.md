@@ -195,9 +195,12 @@ git-lfs issues one request per path, one after another, so locking several hundr
 ```json
 { "results": [
     { "path": "Content/A.uasset", "ok": true,  "lock": { "id": "871", "owner": { "name": "someone" } } },
-    { "path": "Content/B.uasset", "ok": false, "status": 409, "message": "already locked" }
+    { "path": "Content/B.uasset", "ok": false, "status": 409, "message": "already created lock",
+      "lock": { "id": "870", "owner": { "name": "someone else" } } }
   ] }
 ```
+
+A failed item carries upstream's status and message, and upstream's `lock` object whenever the refusal included one, so a conflict says who holds the file. An item that is still throttled after `MaxFanOutRetries` reports the status upstream last throttled with: 429, or 403 for a GitHub secondary rate limit.
 
 Each item is still one upstream call carrying the caller's own credential, so upstream decides every lock individually under the caller's identity. The proxy chooses only the order and the concurrency. **This is not atomic and cannot be** over an API with no transaction: a client that disconnects part way through leaves the locks already granted still granted, so treat the result array as authoritative and reconcile.
 

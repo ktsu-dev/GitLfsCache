@@ -129,6 +129,41 @@ public sealed class LockFanOut(
 		return result;
 	}
 
+	/// <summary>
+	/// The per-item answer for an upstream refusal, carrying upstream's own <c>lock</c> object when it
+	/// sent one.
+	/// </summary>
+	/// <remarks>
+	/// A create conflict answers 409 with the lock already held, and its owner is what tells the caller
+	/// who to talk to. Dropping it would send the caller back to <c>GET locks?path=</c> for each conflict,
+	/// putting back the round trips the fan-out exists to remove.
+	/// </remarks>
+	private static JsonObject Refusal(string? path, string? id, HttpStatusCode status, string body)
+	{
+		JsonObject result = Failure(path, id, status, Describe(body, status));
+
+		if (LockOf(body) is JsonNode held)
+		{
+			result["lock"] = held;
+		}
+
+		return result;
+	}
+
+	private static JsonNode? LockOf(string body)
+	{
+		try
+		{
+			return JsonNode.Parse(body) is JsonObject parsed && parsed["lock"] is JsonObject held
+				? held.DeepClone()
+				: null;
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
 	private async Task<JsonObject> RunOneAsync(
 		LockFanOutRequest request,
 		LockFanOutTarget target,
@@ -187,6 +222,9 @@ public sealed class LockFanOut(
 	{
 		int attempts = options.Value.Locks.MaxFanOutRetries + 1;
 
+		// What upstream last throttled with: 429, or 403 for a GitHub secondary rate limit.
+		HttpStatusCode throttledWith = HttpStatusCode.TooManyRequests;
+
 		for (int attempt = 0; attempt < attempts; attempt++)
 		{
 			metrics.RecordLockFanOutItem(key.Upstream);
@@ -211,6 +249,7 @@ public sealed class LockFanOut(
 				// The whole upstream pauses, not just this item. A forge that throttled one call is
 				// describing its own state, and pushing the rest through would earn a longer ban.
 				metrics.RecordLockFanOutThrottled(key.Upstream);
+				throttledWith = response.StatusCode;
 				TimeSpan ceiling = options.Value.Locks.MaxThrottlePause;
 
 				if (retryAfter > ceiling)
@@ -221,7 +260,7 @@ public sealed class LockFanOut(
 					string? refusal = await TryReadAsync(response, cancellationToken).ConfigureAwait(false);
 					return refusal is null
 						? Unreachable(target.Path, id)
-						: Failure(target.Path, id, response.StatusCode, Describe(refusal, response.StatusCode));
+						: Refusal(target.Path, id, response.StatusCode, refusal);
 				}
 
 				limiter.Throttle(key.Upstream, retryAfter);
@@ -239,7 +278,7 @@ public sealed class LockFanOut(
 
 			if (!response.IsSuccessStatusCode)
 			{
-				return Failure(target.Path, id, response.StatusCode, Describe(body, response.StatusCode));
+				return Refusal(target.Path, id, response.StatusCode, body);
 			}
 
 			metrics.RecordLockFanOutSucceeded(key.Upstream);
@@ -249,7 +288,7 @@ public sealed class LockFanOut(
 		return Failure(
 			target.Path,
 			id,
-			HttpStatusCode.TooManyRequests,
+			throttledWith,
 			"upstream kept throttling this call");
 	}
 
