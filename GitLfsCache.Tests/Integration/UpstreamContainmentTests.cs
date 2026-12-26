@@ -158,4 +158,30 @@ public class UpstreamContainmentTests
 		Assert.AreEqual(StatusCodes.Status404NotFound, context.Response.StatusCode);
 		Assert.IsEmpty(fixture.Upstream.Requests);
 	}
+
+	/// <summary>
+	/// %3F and %23 decoded the way Kestrel decodes them into <c>Request.Path</c>, on each route kind
+	/// that builds an upstream URL. <see cref="Uri"/> would read them as the start of the query and the
+	/// fragment, and cut the path upstream receives short (issue #90).
+	/// </summary>
+	[TestMethod]
+	[DataRow("POST", "/github/otherorg/repo/info/lfs/objects/batch%3F/myproject/repo/info/lfs/objects/batch", true)]
+	[DataRow("GET", "/github/otherorg/repo/info/lfs/locks%3F/myproject/repo/info/lfs/locks", false)]
+	[DataRow("GET", "/github/otherorg/repo/info/lfs/somewhere%3F/myproject/repo", false)]
+	[DataRow("POST", "/github/otherorg/repo%23/info/lfs/objects/batch", true)]
+	[DataRow("GET", "/github/otherorg/repo%23/info/lfs/locks", false)]
+	[DataRow("GET", "/github/otherorg/repo%23/info/lfs/somewhere", false)]
+	public async Task EncodedQuestionMarkOrHash_IsRefusedWithoutAnUpstreamRequest(string method, string path, bool batch)
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(PrefixedUpstream());
+
+		HttpContext context = await SendAsync(
+			fixture,
+			method,
+			PathString.FromUriComponent(path),
+			batch ? EmptyBatch : null);
+
+		Assert.AreEqual(StatusCodes.Status404NotFound, context.Response.StatusCode);
+		Assert.IsEmpty(fixture.Upstream.Requests);
+	}
 }

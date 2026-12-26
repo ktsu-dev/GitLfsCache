@@ -60,6 +60,46 @@ public class RepositoryAllowListEnforcementTests
 	}
 
 	[TestMethod]
+	[DataRow("POST", "/github/other/repo.git/info/lfs/objects/batch%3F/studio/game.git/info/lfs/objects/batch")]
+	[DataRow("GET", "/github/other/repo.git/info/lfs/locks%3F/studio/game.git/info/lfs/locks")]
+	[DataRow("GET", "/github/other/repo.git/info/lfs/somewhere%3F/studio/game.git/info/lfs")]
+	public async Task EncodedQuestionMark_NamingAListedRepository_IsRefusedWithoutReachingUpstream(string method, string path)
+	{
+		// The decoded path matched the allow-list on the part after the ?, which Uri then dropped into
+		// the query, so upstream served other/repo.git (issue #90).
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(AllowAnyGameRepository());
+
+		using HttpResponseMessage response = await SendAsync(fixture, new HttpMethod(method), path);
+
+		Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+		Assert.IsEmpty(fixture.Upstream.Requests);
+	}
+
+	[TestMethod]
+	[DataRow("POST", "/github/studio/game.git%23-tools.git/info/lfs/objects/batch")]
+	[DataRow("GET", "/github/studio/game.git%23-tools.git/info/lfs/locks")]
+	[DataRow("GET", "/github/studio/game.git%23-tools.git/info/lfs/somewhere")]
+	public async Task EncodedHash_MatchingAListedPattern_IsRefusedWithoutReachingUpstream(string method, string path)
+	{
+		// studio/game.git#-tools.git matches studio/*-tools.git/**, but Uri cuts it at the # and upstream
+		// receives studio/game.git (issue #90).
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync(new(StringComparer.Ordinal)
+		{
+			["GitLfsCache:Upstreams:github:Repositories:0"] = "studio/*-tools.git/**",
+		});
+
+		using HttpResponseMessage response = await SendAsync(fixture, new HttpMethod(method), path);
+
+		Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+		Assert.IsEmpty(fixture.Upstream.Requests);
+	}
+
+	private static Dictionary<string, string?> AllowAnyGameRepository() => new(StringComparer.Ordinal)
+	{
+		["GitLfsCache:Upstreams:github:Repositories:0"] = "**/game.git/**",
+	};
+
+	[TestMethod]
 	public async Task ListedRepository_ReachesUpstream()
 	{
 		await using ProxyFixture fixture = await ProxyFixture.StartAsync(AllowStudioOnly());
