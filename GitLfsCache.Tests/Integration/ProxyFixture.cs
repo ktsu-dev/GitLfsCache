@@ -2,8 +2,10 @@
 
 namespace ktsu.GitLfsCache.Tests.Integration;
 
+using System.Diagnostics.Metrics;
 using System.IO.Abstractions;
 using ktsu.GitLfsCache.Storage;
+using ktsu.GitLfsCache.Tests.Observability;
 using ktsu.GitLfsCache.Upstreams;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -21,21 +23,26 @@ using Testably.Abstractions.Testing;
 /// The proxy is assembled through its own <c>AddGitLfsCache</c> and <c>MapGitLfsCache</c> extensions
 /// rather than by hand, so these tests exercise the wiring a host actually gets, including the startup
 /// check and the options validator. Exactly two things are swapped: the filesystem, so no test touches
-/// a disk, and the upstream transport, so no test touches a network.
+/// a disk, and the upstream transport, so no test touches a network. The meter factory is replaced
+/// by a recording one, which changes nothing the proxy does but lets a test read its own counters.
 /// </remarks>
 internal sealed class ProxyFixture : IAsyncDisposable
 {
 	private readonly IHost _host;
 
-	private ProxyFixture(IHost host, StubUpstream upstream, MockFileSystem fileSystem)
+	private ProxyFixture(IHost host, StubUpstream upstream, MockFileSystem fileSystem, RecordingMeterFactory meters)
 	{
 		_host = host;
 		Upstream = upstream;
 		FileSystem = fileSystem;
+		Meters = meters;
 	}
 
 	/// <summary>Gets the stub upstream the proxy talks to.</summary>
 	public StubUpstream Upstream { get; }
+
+	/// <summary>Gets the meter factory the proxy's metrics record through, totalled per instrument.</summary>
+	public RecordingMeterFactory Meters { get; }
 
 	/// <summary>Gets the in-memory filesystem the store is written to.</summary>
 	public MockFileSystem FileSystem { get; }
@@ -74,6 +81,7 @@ internal sealed class ProxyFixture : IAsyncDisposable
 	{
 		StubUpstream upstream = new();
 		MockFileSystem fileSystem = new();
+		RecordingMeterFactory meters = new();
 		fileSystem.Directory.CreateDirectory(StoreRoot);
 
 		Dictionary<string, string?> configuration = new(StringComparer.Ordinal)
@@ -108,6 +116,9 @@ internal sealed class ProxyFixture : IAsyncDisposable
 					services.RemoveAll<IFileSystem>();
 					services.AddSingleton<IFileSystem>(fileSystem);
 
+					services.RemoveAll<IMeterFactory>();
+					services.AddSingleton<IMeterFactory>(meters);
+
 					// Configured by name rather than by re-registering the typed client, so the
 					// registration AddGitLfsCache made is the one that gets the stub transport.
 					services.AddHttpClient(UpstreamClient.HttpClientName)
@@ -121,7 +132,7 @@ internal sealed class ProxyFixture : IAsyncDisposable
 			.StartAsync()
 			.ConfigureAwait(false);
 
-		return new ProxyFixture(host, upstream, fileSystem);
+		return new ProxyFixture(host, upstream, fileSystem, meters);
 	}
 
 	/// <inheritdoc />
@@ -129,5 +140,6 @@ internal sealed class ProxyFixture : IAsyncDisposable
 	{
 		await _host.StopAsync().ConfigureAwait(false);
 		_host.Dispose();
+		Meters.Dispose();
 	}
 }
