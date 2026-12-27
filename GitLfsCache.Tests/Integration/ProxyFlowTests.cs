@@ -172,6 +172,37 @@ public class ProxyFlowTests
 	}
 
 	[TestMethod]
+	[DataRow(0, DisplayName = "Emptied")]
+	[DataRow(5, DisplayName = "Truncated")]
+	public async Task Download_StoredObjectShorterThanItsSize_IsRefetchedAndRepairedInsteadOfServed(int keptBytes)
+	{
+		// What a crash or power loss can leave behind shortly after a publish: the rename survived but
+		// the data did not. Serving it would fail every client that asks, for good, because each hit
+		// refreshes its access time and keeps it from being evicted (ktsu-dev/GitLfsCache#165).
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("survives the crash only in name");
+		fixture.Upstream.AddObject(oid, content);
+
+		JsonNode firstBatch = await PostBatchAsync(fixture, "download", oid, content.Length);
+		using HttpClient client = fixture.Client;
+		await client.GetByteArrayAsync(Relative(HrefOf(firstBatch, "download")));
+
+		string stored = fixture.Store.Enumerate().Single(entry => entry.Oid == oid).Path.ToString();
+		await fixture.FileSystem.File.WriteAllBytesAsync(stored, content[..keptBytes]);
+
+		// The restart after the crash recomputes the total from what is on disk.
+		fixture.Store.RecomputeTotalBytes();
+
+		JsonNode secondBatch = await PostBatchAsync(fixture, "download", oid, content.Length);
+		byte[] body = await client.GetByteArrayAsync(Relative(HrefOf(secondBatch, "download")));
+
+		CollectionAssert.AreEqual(content, body);
+		Assert.AreEqual(2, fixture.Upstream.FetchCount(oid), "the damaged copy is a miss, not a hit");
+		CollectionAssert.AreEqual(content, await fixture.FileSystem.File.ReadAllBytesAsync(stored), "the store holds the repaired object");
+		Assert.AreEqual(content.Length, fixture.Store.TotalBytes);
+	}
+
+	[TestMethod]
 	public async Task Download_UpstreamKeyCasingDiffers_SharesOneCacheUnderTheConfiguredKey()
 	{
 		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
@@ -438,6 +469,60 @@ public class ProxyFlowTests
 
 		Assert.AreEqual(HttpStatusCode.RequestedRangeNotSatisfiable, response.StatusCode);
 		Assert.AreEqual($"bytes */{content.Length}", response.Content.Headers.ContentRange?.ToString());
+	}
+
+	[TestMethod]
+	public async Task Download_RangeRequestOnAHit_CountsOnlyTheBytesSent()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("0123456789abcdefghijklmnopqrstuvwxyz");
+		string href = await WarmAsync(fixture, content, oid);
+		using HttpClient client = fixture.Client;
+
+		using HttpRequestMessage request = new(HttpMethod.Get, href);
+		request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(30, null);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+		byte[] body = await response.Content.ReadAsByteArrayAsync();
+
+		Assert.AreEqual(HttpStatusCode.PartialContent, response.StatusCode);
+		Assert.AreEqual(6, body.Length);
+		Assert.AreEqual(1, fixture.Meters.Count("gitlfscache.hits", "github"));
+		Assert.AreEqual(6, fixture.Meters.Total("gitlfscache.cache_bytes_served", "github"), "A resumed download sends only the rest of the object");
+	}
+
+	[TestMethod]
+	public async Task Download_UnsatisfiableRangeOnAHit_IsNotCountedAsAHit()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("too short for that range");
+		string href = await WarmAsync(fixture, content, oid);
+		using HttpClient client = fixture.Client;
+
+		using HttpRequestMessage request = new(HttpMethod.Get, href);
+		request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1000, 2000);
+
+		using HttpResponseMessage response = await client.SendAsync(request);
+
+		Assert.AreEqual(HttpStatusCode.RequestedRangeNotSatisfiable, response.StatusCode);
+		Assert.AreEqual(0, fixture.Meters.Count("gitlfscache.hits", "github"));
+		Assert.AreEqual(0, fixture.Meters.Total("gitlfscache.cache_bytes_served", "github"));
+	}
+
+	[TestMethod]
+	public async Task Download_HitWithoutARange_CountsTheWholeObject()
+	{
+		await using ProxyFixture fixture = await ProxyFixture.StartAsync();
+		(byte[] content, string oid) = Object("whole object please");
+		string href = await WarmAsync(fixture, content, oid);
+		using HttpClient client = fixture.Client;
+
+		using HttpResponseMessage response = await client.GetAsync(href);
+		_ = await response.Content.ReadAsByteArrayAsync();
+
+		Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+		Assert.AreEqual(1, fixture.Meters.Count("gitlfscache.hits", "github"));
+		Assert.AreEqual(content.Length, fixture.Meters.Total("gitlfscache.cache_bytes_served", "github"));
 	}
 
 	[TestMethod]

@@ -46,6 +46,8 @@ internal sealed class FullDiskStagingStore(IObjectStore inner, IFileSystem fileS
 
 	public bool TryDelete(StoredObject storedObject) => inner.TryDelete(storedObject);
 
+	public bool TryDiscard(string upstream, string oid) => inner.TryDiscard(upstream, oid);
+
 	public bool TryDeleteStaging(StagedFile staged) => inner.TryDeleteStaging(staged);
 
 	public int RecomputeTotalBytes() => inner.RecomputeTotalBytes();

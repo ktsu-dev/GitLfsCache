@@ -44,6 +44,9 @@ internal sealed class UndeletableObjectStore(IObjectStore inner, string undeleta
 		&& !string.Equals(storedObject.Oid, undeletableOid, StringComparison.Ordinal)
 		&& inner.TryDelete(storedObject);
 
+	public bool TryDiscard(string upstream, string oid) =>
+		!string.Equals(oid, undeletableOid, StringComparison.Ordinal) && inner.TryDiscard(upstream, oid);
+
 	public bool TryDeleteStaging(StagedFile staged) => inner.TryDeleteStaging(staged);
 
 	public int RecomputeTotalBytes() => inner.RecomputeTotalBytes();

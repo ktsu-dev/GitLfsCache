@@ -303,6 +303,41 @@ public sealed class ObjectStore(
 	}
 
 	/// <inheritdoc />
+	public bool TryDiscard(string upstream, string oid)
+	{
+		if (!IsValidUpstream(upstream) || !IsValidOid(oid))
+		{
+			return false;
+		}
+
+		AbsoluteFilePath path = ObjectPath(upstream, oid);
+		long length;
+
+		try
+		{
+			if (!fileSystem.File.Exists(path))
+			{
+				return false;
+			}
+
+			length = fileSystem.FileInfo.New(path).Length;
+		}
+		catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+		{
+			StoreLog.CouldNotDeleteFile(logger, failure, path);
+			return false;
+		}
+
+		if (!TryDeleteFile(path))
+		{
+			return false;
+		}
+
+		Interlocked.Add(ref _totalBytes, -length);
+		return true;
+	}
+
+	/// <inheritdoc />
 	public bool TryDeleteStaging(StagedFile staged)
 	{
 		Ensure.NotNull(staged);

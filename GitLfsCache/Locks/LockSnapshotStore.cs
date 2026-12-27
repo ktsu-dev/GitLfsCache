@@ -64,9 +64,12 @@ public sealed class LockSnapshotStore(
 		Ensure.NotNull(upstream);
 		Ensure.NotNull(repositoryPath);
 
+		// Every spelling of the repository, not only the one the change came through (#158).
+		string canonical = LockSnapshotKey.Canonicalize(repositoryPath);
+
 		foreach (LockSnapshotKey key in _snapshots.Keys.Where(key =>
 			string.Equals(key.Upstream, upstream, StringComparison.Ordinal)
-			&& string.Equals(key.RepositoryPath, repositoryPath, StringComparison.Ordinal)))
+			&& string.Equals(key.CanonicalRepositoryPath, canonical, StringComparison.Ordinal)))
 		{
 			_snapshots.TryRemove(key, out _);
 		}

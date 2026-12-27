@@ -1,11 +1,16 @@
-## v1.14.0 (minor)
+## v1.15.0 (minor)
 
-Changes since v1.13.0:
+Changes since v1.14.0:
 
-- Return a refused lock listing verbatim, headers and body included [minor] (Claude)
-- Report a transport error on one lock item per item, not as a 500 [patch] (Claude)
-- Take each list whole from the configuration source that wins it [patch] (Claude)
-- Match allow-list patterns in linear time, and refuse a timed-out match [patch] (Claude)
-- Keep transfer URL tokens out of the request logs [patch] (#170) (matt-edmondson)
-- Stop the tool watching its working directory for appsettings.json changes [patch] (#171) (matt-edmondson)
+- Merge remote-tracking branch 'origin/main' into claude/gitlfscache-123-encoded-dot-segments (Claude)
+- Set fsGroup on the k8s StatefulSet so block-storage volumes are writable (Claude)
+- Say why the test upstream's teardown ignores its two exceptions (Claude)
+- Refuse a request path containing a decoded ? or # [patch] (Claude)
+- Refuse a percent-encoded dot segment in a request path [patch] (Claude)
+- Leave .gitignore as main has it (Claude)
+- Keep no cookie jar on the upstream client [patch] (Claude)
+- Cover TryDiscard and the plain FileStream flush in tests (Claude)
+- Refetch a stored object whose length is not its size, and fsync staging before publish [minor] (Claude)
+- Share one lock snapshot across every spelling of a repository [patch] (Claude)
+- Cap TokenLifetime, StagingMaxAge and AdmissionTtl at 100 years [patch] (Claude)
 

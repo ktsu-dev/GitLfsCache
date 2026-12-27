@@ -21,6 +21,15 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        # The chiseled aspnet image runs as its "app" user, UID and GID 1654. A freshly formatted
+        # block-storage volume (EBS, PD, Azure Disk) is owned by root with mode 0755, so without
+        # fsGroup the store root is not writable, the startup check refuses to start, and the pod
+        # crash-loops. kind and minikube hand out world-writable directories and never show it.
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        # Re-own the volume only when its root is wrong, not every file in the cache on every start.
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
