@@ -1,11 +1,10 @@
-## v1.14.0 (minor)
+## v1.16.0 (minor)
 
-Changes since v1.13.0:
+Changes since v1.15.0:
 
-- Return a refused lock listing verbatim, headers and body included [minor] (Claude)
-- Report a transport error on one lock item per item, not as a 500 [patch] (Claude)
-- Take each list whole from the configuration source that wins it [patch] (Claude)
-- Match allow-list patterns in linear time, and refuse a timed-out match [patch] (Claude)
-- Keep transfer URL tokens out of the request logs [patch] (#170) (matt-edmondson)
-- Stop the tool watching its working directory for appsettings.json changes [patch] (#171) (matt-edmondson)
+- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/gitlfscache-125-store-write-failures ([@matt-edmondson](https://github.com/matt-edmondson))
+- Count a full or unwritable store as a store-write failure, not a verification failure [minor] (Claude)
+- Count only the bytes a ranged hit sends, and no hit for a 416 [patch] (Claude)
+- Merge remote-tracking branch 'origin/main' into fix/78-failure-keeps-lock-and-status (Claude)
+- Keep upstream's lock and throttle status on a failed lock item [patch] (Claude)
 

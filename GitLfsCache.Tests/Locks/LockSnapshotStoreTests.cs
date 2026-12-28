@@ -123,4 +123,47 @@ public class LockSnapshotStoreTests
 		Assert.IsNull(store.Read(Key(1)));
 		Assert.IsNotNull(store.Read(other));
 	}
+
+	[TestMethod]
+	[DataRow("Owner/Repo.git/info/lfs", DisplayName = "Different case")]
+	[DataRow("owner/repo/info/lfs", DisplayName = "Without .git")]
+	[DataRow("OWNER/REPO/info/lfs", DisplayName = "Different case and without .git")]
+	public void Invalidate_ThroughAnotherSpellingOfTheRepository_DropsItsSnapshots(string spelling)
+	{
+		// The allow-list admits every casing, and forges resolve every one of these to the same
+		// repository, so a lock change through one spelling has to reach listings cached under another
+		// (ktsu-dev/GitLfsCache#158).
+		(LockSnapshotStore store, FakeTimeProvider time) = Build();
+		store.Publish(Key(0), Snapshot(time));
+
+		store.Invalidate(Upstream, spelling);
+
+		Assert.IsNull(store.Read(Key(0)));
+	}
+
+	[TestMethod]
+	[DataRow("Owner/Repo.git/info/lfs", DisplayName = "Different case")]
+	[DataRow("owner/repo/info/lfs", DisplayName = "Without .git")]
+	public void Read_ThroughAnotherSpellingOfTheRepository_FindsItsSnapshot(string spelling)
+	{
+		(LockSnapshotStore store, FakeTimeProvider time) = Build();
+		LockSnapshot snapshot = Snapshot(time);
+		store.Publish(new LockSnapshotKey(Upstream, Repository, null), snapshot);
+
+		Assert.AreSame(snapshot, store.Read(new LockSnapshotKey(Upstream, spelling, null)));
+	}
+
+	[TestMethod]
+	[DataRow("owner/repo.gitx/info/lfs", DisplayName = "A suffix that is not .git")]
+	[DataRow("owner/repo2.git/info/lfs", DisplayName = "Another repository")]
+	[DataRow("owner.git/repo.git/info/lfs", DisplayName = ".git on the owner")]
+	public void Invalidate_ADifferentRepository_KeepsTheSnapshot(string spelling)
+	{
+		(LockSnapshotStore store, FakeTimeProvider time) = Build();
+		store.Publish(Key(0), Snapshot(time));
+
+		store.Invalidate(Upstream, spelling);
+
+		Assert.IsNotNull(store.Read(Key(0)));
+	}
 }

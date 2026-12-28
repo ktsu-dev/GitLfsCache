@@ -135,6 +135,31 @@ internal sealed class ObjectRouteHandler(
 	}
 
 	/// <summary>
+	/// Opens the stored copy of an object, or returns null when there is none or it is damaged.
+	/// </summary>
+	/// <remarks>
+	/// A copy whose length is not the size the token carries cannot be the object: a crash or power
+	/// loss soon after a publish can leave the rename on disk without the data. It is discarded, so
+	/// the request goes on as a miss and the fetch replaces it, rather than serving it as a hit, which
+	/// would also refresh its access time and keep it from ever being evicted (ktsu-dev/GitLfsCache#165).
+	/// </remarks>
+	private Stream? OpenIntact(string upstream, HrefToken token, out long length)
+	{
+		Stream? cached = store.OpenRead(upstream, token.Oid, out length);
+
+		if (cached is null || length == token.Size)
+		{
+			return cached;
+		}
+
+		cached.Dispose();
+		EndpointLog.DamagedObjectDiscarded(logger, token.Oid, upstream, length, token.Size);
+		store.TryDiscard(upstream, token.Oid);
+		length = 0;
+		return null;
+	}
+
+	/// <summary>
 	/// Serves an object, from the store when it is there and from upstream when it is not.
 	/// </summary>
 	/// <param name="context">The request context.</param>
@@ -153,17 +178,16 @@ internal sealed class ObjectRouteHandler(
 
 		string range = context.Request.Headers.Range.ToString();
 
-		Stream? cached = store.OpenRead(route.Upstream, token.Oid, out long length);
+		Stream? cached = OpenIntact(route.Upstream, token, out long length);
 
 		if (cached is not null)
 		{
 			await using (cached.ConfigureAwait(false))
 			{
 				store.Touch(route.Upstream, token.Oid);
-				metrics.RecordHit(route.Upstream, length);
 				EndpointLog.ServedFromCache(logger, token.Oid, route.Upstream);
 
-				await ServeFromStoreAsync(context, cached).ConfigureAwait(false);
+				await ServeHitAsync(context, cached, route.Upstream, length).ConfigureAwait(false);
 			}
 
 			return;
@@ -204,7 +228,7 @@ internal sealed class ObjectRouteHandler(
 
 				long nowLength = 0;
 				Stream? nowCached = published
-					? store.OpenRead(route.Upstream, token.Oid, out nowLength)
+					? OpenIntact(route.Upstream, token, out nowLength)
 					: null;
 
 				if (nowCached is not null)
@@ -212,8 +236,7 @@ internal sealed class ObjectRouteHandler(
 					await using (nowCached.ConfigureAwait(false))
 					{
 						store.Touch(route.Upstream, token.Oid);
-						metrics.RecordHit(route.Upstream, nowLength);
-						await ServeFromStoreAsync(context, nowCached).ConfigureAwait(false);
+						await ServeHitAsync(context, nowCached, route.Upstream, nowLength).ConfigureAwait(false);
 					}
 
 					return;
@@ -317,15 +340,11 @@ internal sealed class ObjectRouteHandler(
 			// rejected would serve bytes no one can verify against the real remote.
 			if (staging is not null && response.IsSuccessStatusCode && teed.SinkIsLive)
 			{
-				if (await store.PublishAsync(staging, route.Upstream, token.Oid, cancellationToken)
-					.ConfigureAwait(false))
-				{
-					metrics.RecordStored(route.Upstream);
-				}
-				else
-				{
-					metrics.RecordVerificationFailure(route.Upstream);
-				}
+				PublishOutcome outcome = await store
+					.PublishAsync(staging, route.Upstream, token.Oid, cancellationToken)
+					.ConfigureAwait(false);
+
+				RecordPublish(route.Upstream, outcome);
 			}
 
 			await UpstreamRelay.CopyResponseAsync(response, context, cancellationToken).ConfigureAwait(false);
@@ -420,20 +439,12 @@ internal sealed class ObjectRouteHandler(
 
 			metrics.RecordMiss(route.Upstream, streamed);
 
-			bool published = await store
+			PublishOutcome outcome = await store
 				.PublishAsync(staging, route.Upstream, token.Oid, cancellationToken)
 				.ConfigureAwait(false);
 
-			if (published)
-			{
-				metrics.RecordStored(route.Upstream);
-			}
-			else
-			{
-				metrics.RecordVerificationFailure(route.Upstream);
-			}
-
-			return published;
+			RecordPublish(route.Upstream, outcome);
+			return outcome.IsStored();
 		}
 	}
 
@@ -501,6 +512,52 @@ internal sealed class ObjectRouteHandler(
 
 		token = decoded;
 		return true;
+	}
+
+	// Only content that hashed to the wrong id is a verification failure. A short staging file or a
+	// failed rename is the store failing to keep good bytes, usually a full or unwritable volume, and
+	// counting it as a verification failure would send an operator looking for upstream corruption.
+	private void RecordPublish(string upstream, PublishOutcome outcome)
+	{
+		switch (outcome)
+		{
+			case PublishOutcome.Published:
+			case PublishOutcome.AlreadyPresent:
+				metrics.RecordStored(upstream);
+				break;
+			case PublishOutcome.DigestMismatch:
+				metrics.RecordVerificationFailure(upstream);
+				break;
+			case PublishOutcome.Incomplete:
+			case PublishOutcome.StoreError:
+			case PublishOutcome.InvalidKey:
+			default:
+				metrics.RecordStoreWriteFailure(upstream);
+				break;
+		}
+	}
+
+	// A hit is recorded once the response is chosen, so it counts what was sent rather than the whole
+	// object: range processing answers a resumed download with 206 and only the requested bytes, and
+	// an unsatisfiable range with 416 and none, which is not a hit at all.
+	private async Task ServeHitAsync(HttpContext context, Stream cached, string upstream, long length)
+	{
+		try
+		{
+			await ServeFromStoreAsync(context, cached).ConfigureAwait(false);
+		}
+		finally
+		{
+			if (context.Response.StatusCode != StatusCodes.Status416RangeNotSatisfiable)
+			{
+				long served = context.Response.StatusCode == StatusCodes.Status206PartialContent
+					&& context.Response.ContentLength is long partial
+						? partial
+						: length;
+
+				metrics.RecordHit(upstream, served);
+			}
+		}
 	}
 
 	// ASP.NET Core's range processing answers a Range with 206 and Content-Range, an unsatisfiable

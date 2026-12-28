@@ -25,7 +25,7 @@ internal sealed class UndeletableObjectStore(IObjectStore inner, string undeleta
 
 	public StagingHandle OpenStaging(string upstream) => inner.OpenStaging(upstream);
 
-	public Task<bool> PublishAsync(StagingHandle handle, string upstream, string oid, CancellationToken cancellationToken) =>
+	public Task<PublishOutcome> PublishAsync(StagingHandle handle, string upstream, string oid, CancellationToken cancellationToken) =>
 		inner.PublishAsync(handle, upstream, oid, cancellationToken);
 
 	public void Touch(string upstream, string oid) => inner.Touch(upstream, oid);
@@ -43,6 +43,9 @@ internal sealed class UndeletableObjectStore(IObjectStore inner, string undeleta
 		storedObject is not null
 		&& !string.Equals(storedObject.Oid, undeletableOid, StringComparison.Ordinal)
 		&& inner.TryDelete(storedObject);
+
+	public bool TryDiscard(string upstream, string oid) =>
+		!string.Equals(oid, undeletableOid, StringComparison.Ordinal) && inner.TryDiscard(upstream, oid);
 
 	public bool TryDeleteStaging(StagedFile staged) => inner.TryDeleteStaging(staged);
 

@@ -129,15 +129,15 @@ The flags are a convenience over the same settings and win over all three, so `-
 |---|---|
 | `PublicBaseUrl` | The URL clients actually use. Optional: when unset, each transfer URL is derived from the incoming request, which requires the ingress to send `X-Forwarded-Proto` and `X-Forwarded-Host`. Setting it explicitly is safer, because only the operator knows for certain what clients addressed. |
 | `TokenKeys` | Base64 encoded 32 byte keys protecting rewritten transfer URLs. A list, so a key can be rotated without breaking transfers in flight: put the new key first and keep the old one until the token lifetime has elapsed. |
-| `TokenLifetime` | How long a rewritten transfer URL stays valid, at most. When upstream says its own URL expires sooner, the rewritten one expires 30 seconds before it, or halfway to it when less than a minute is left. When that would leave 5 seconds or less, which git-lfs treats as already expired, upstream's own URL is passed through unchanged instead. |
+| `TokenLifetime` | How long a rewritten transfer URL stays valid, at most. When upstream says its own URL expires sooner, the rewritten one expires 30 seconds before it, or halfway to it when less than a minute is left. When that would leave 5 seconds or less, which git-lfs treats as already expired, upstream's own URL is passed through unchanged instead. At most 100 years. |
 | `Store:MaxSize` | Byte budget, accepting decimal (`500GB`) and binary (`500Gi`) suffixes. |
 | `Store:LowWaterMark` | The fraction of the budget a sweep reduces the store to. |
-| `Store:StagingMaxAge` | How long an orphaned staging file from a crashed write survives. |
+| `Store:StagingMaxAge` | How long an orphaned staging file from a crashed write survives (at most 100 years). |
 | `Store:MaintenanceInterval` | How often the store is swept for eviction and orphaned staging files (at most about 49.7 days, the longest a timer period can be). |
 | `Fetch:FollowerTimeout` | How long a request waits for another request's fetch before fetching upstream itself (at most one day). |
 | `Locks:Enabled` | Whether the proxy terminates any part of the locking API. Set false to relay every lock route, which is what it did before this existed and the fallback if the cache is ever suspected of being wrong. |
 | `Locks:ListTtl` | How long a lock listing is served before it is refreshed. Short deliberately: see below. |
-| `Locks:AdmissionTtl` | How long an upstream authorization is trusted before it is proven again. Must be at least `ListTtl`, and startup refuses otherwise. |
+| `Locks:AdmissionTtl` | How long an upstream authorization is trusted before it is proven again. Must be at least `ListTtl` and at most 100 years, and startup refuses otherwise. |
 | `Locks:RefreshTimeout` | How long a request waits for another request's listing walk before walking itself (at most one day). |
 | `Locks:MaxSnapshotLocks` | Above this many locks a repository is relayed rather than cached, so one enormous repository cannot consume memory without bound. |
 | `Locks:MaxSnapshots` | The most lock listings held in memory at once, one per repository and ref a client has listed. Listings older than `ListTtl` are dropped first, then the oldest of the rest. |
@@ -195,9 +195,12 @@ git-lfs issues one request per path, one after another, so locking several hundr
 ```json
 { "results": [
     { "path": "Content/A.uasset", "ok": true,  "lock": { "id": "871", "owner": { "name": "someone" } } },
-    { "path": "Content/B.uasset", "ok": false, "status": 409, "message": "already locked" }
+    { "path": "Content/B.uasset", "ok": false, "status": 409, "message": "already created lock",
+      "lock": { "id": "870", "owner": { "name": "someone else" } } }
   ] }
 ```
+
+A failed item carries upstream's status and message, and upstream's `lock` object whenever the refusal included one, so a conflict says who holds the file. An item that is still throttled after `MaxFanOutRetries` reports the status upstream last throttled with: 429, or 403 for a GitHub secondary rate limit.
 
 Each item is still one upstream call carrying the caller's own credential, so upstream decides every lock individually under the caller's identity. The proxy chooses only the order and the concurrency. **This is not atomic and cannot be** over an API with no transaction: a client that disconnects part way through leaves the locks already granted still granted, so treat the result array as authoritative and reconcile.
 
@@ -231,7 +234,7 @@ A metadata-only deployment needs no `PersistentVolumeClaim` and can be a plain `
 
 `/healthz` reports liveness, `/readyz` reports readiness gated on a writable store and valid configuration.
 
-Counters are published through `System.Diagnostics.Metrics` under the meter `ktsu.GitLfsCache`, with no exporter bundled: hits, misses, bytes served from cache, bytes fetched upstream, bytes relayed on upload, objects stored, verification failures, coalesced waits, rejected tokens, and for eviction the bytes evicted, objects evicted, and candidates skipped. The hit and miss pair is the one to watch. A low hit ratio means the proxy is costing latency without saving bandwidth, which usually means the volume is too small for the working set. **Bytes evicted against bytes fetched upstream** confirms it directly: a store that evicts roughly what it fetches is too small. **A skip count that keeps rising** means some objects can never be deleted, so the store cannot get back under its budget.
+Counters are published through `System.Diagnostics.Metrics` under the meter `ktsu.GitLfsCache`, with no exporter bundled: hits, misses, bytes served from cache, bytes fetched upstream, bytes relayed on upload, objects stored, verification failures, staging and store-write failures, coalesced waits, rejected tokens, and for eviction the bytes evicted, objects evicted, and candidates skipped. The hit and miss pair is the one to watch. A low hit ratio means the proxy is costing latency without saving bandwidth, which usually means the volume is too small for the working set. **Bytes evicted against bytes fetched upstream** confirms it directly: a store that evicts roughly what it fetches is too small. **A skip count that keeps rising** means some objects can never be deleted, so the store cannot get back under its budget. **Verification failures** mean content did not hash to its object id, an integrity problem upstream or in transit. **Store-write failures** mean the store could not keep good bytes, a staging write or the final rename failed, which usually points at a full or unwritable volume rather than at the content.
 
 The locking API has its own counters: lock list hits, refreshes, refresh failures, refresh waits, admission probes, admission rejections, the size of each published snapshot, walks abandoned over `MaxSnapshotLocks`, and for batched locking the items attempted, items succeeded, and items throttled. **Lock list hits against refreshes** is the pair to watch, and is directly the multiple by which upstream lock traffic has been reduced. **Anything but zero on throttled items** means `MaxFanOutConcurrency` is above what that forge tolerates, and is the signal to turn it down. **Snapshot sizes approaching `MaxSnapshotLocks`** mean a repository is about to stop being cached, and **anything but zero on oversize walks** means one already has: its listings are relayed upstream every time.
 

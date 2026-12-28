@@ -117,8 +117,21 @@ public static class GitLfsCacheServiceCollectionExtensions
 
 		// No timeout on the client: an object transfer legitimately takes as long as the object is
 		// large, and the request's own cancellation already covers a client that gives up.
+		//
+		// No cookie jar either. The factory pools one primary handler across every request, so a jar on
+		// it was shared by the whole process: a session cookie upstream set for one user was sent on
+		// every later upstream call, other users' and anonymous ones included (issue #118). Every
+		// upstream call carries only its own client's credential, so the handler keeps no cookies, and a
+		// Cookie header a relay forwards from the client still goes through as an ordinary header.
+		// Redirects stay followed, as they were with the default handler; how a redirected call should
+		// be handled is issue #152.
 		services.AddHttpClient<IUpstreamClient, UpstreamClient>(UpstreamClient.HttpClientName, client =>
-			client.Timeout = Timeout.InfiniteTimeSpan);
+			client.Timeout = Timeout.InfiniteTimeSpan)
+			.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+			{
+				UseCookies = false,
+				AllowAutoRedirect = true,
+			});
 
 		return services;
 	}
