@@ -34,11 +34,11 @@ public sealed class NullObjectStore : IObjectStore
 		"This deployment has Store:Enabled set to false, so it relays object transfers rather than storing them. Reaching this means a transfer was routed to the store path, which is a bug in the handler's dispatch rather than a configuration problem.");
 
 	/// <inheritdoc />
-	public Task<bool> PublishAsync(
+	public Task<PublishOutcome> PublishAsync(
 		StagingHandle handle,
 		string upstream,
 		string oid,
-		CancellationToken cancellationToken) => Task.FromResult(false);
+		CancellationToken cancellationToken) => Task.FromResult(PublishOutcome.StoreError);
 
 	/// <inheritdoc />
 	public void Touch(string upstream, string oid)

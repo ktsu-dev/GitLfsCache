@@ -72,12 +72,18 @@ internal sealed class ProxyFixture : IAsyncDisposable
 	/// Starts a proxy.
 	/// </summary>
 	/// <param name="settings">Extra configuration values, overriding the defaults.</param>
+	/// <param name="configureServices">
+	/// Changes the proxy's services after its own registrations, for the few tests that must stand a
+	/// faulty component in for a real one.
+	/// </param>
 	/// <returns>The running fixture.</returns>
 	[System.Diagnostics.CodeAnalysis.SuppressMessage(
 		"Maintainability",
 		"CA1506:Avoid excessive class coupling",
 		Justification = "Assembling a host is coupled to the host, routing, configuration and proxy types by nature. Splitting it up would scatter the wiring these tests exist to exercise.")]
-	public static async Task<ProxyFixture> StartAsync(Dictionary<string, string?>? settings = null)
+	public static async Task<ProxyFixture> StartAsync(
+		Dictionary<string, string?>? settings = null,
+		Action<IServiceCollection, IFileSystem>? configureServices = null)
 	{
 		StubUpstream upstream = new();
 		MockFileSystem fileSystem = new();
@@ -118,6 +124,8 @@ internal sealed class ProxyFixture : IAsyncDisposable
 
 					services.RemoveAll<IMeterFactory>();
 					services.AddSingleton<IMeterFactory>(meters);
+
+					configureServices?.Invoke(services, fileSystem);
 
 					// Configured by name rather than by re-registering the typed client, so the
 					// registration AddGitLfsCache made is the one that gets the stub transport.

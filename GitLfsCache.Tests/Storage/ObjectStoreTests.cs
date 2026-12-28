@@ -65,9 +65,9 @@ public class ObjectStoreTests
 
 		StagingHandle handle = store.OpenStaging(upstream);
 		await handle.Stream.WriteAsync(content, CancellationToken.None);
-		bool published = await store.PublishAsync(handle, upstream, oid, CancellationToken.None);
+		PublishOutcome outcome = await store.PublishAsync(handle, upstream, oid, CancellationToken.None);
 
-		Assert.IsTrue(published, "Publishing a correctly hashed object should succeed.");
+		Assert.AreEqual(PublishOutcome.Published, outcome, "Publishing a correctly hashed object should succeed.");
 		return oid;
 	}
 
@@ -114,9 +114,9 @@ public class ObjectStoreTests
 		string stagingPath = handle.Path;
 		await handle.Stream.WriteAsync(Encoding.UTF8.GetBytes("not what the oid claims"), CancellationToken.None);
 
-		bool published = await store.PublishAsync(handle, "github", wrongOid, CancellationToken.None);
+		PublishOutcome outcome = await store.PublishAsync(handle, "github", wrongOid, CancellationToken.None);
 
-		Assert.IsFalse(published);
+		Assert.AreEqual(PublishOutcome.DigestMismatch, outcome);
 		Assert.IsFalse(store.Exists("github", wrongOid));
 		Assert.IsFalse(fileSystem.File.Exists(stagingPath), "Staging must not survive a mismatch.");
 	}
@@ -149,10 +149,10 @@ public class ObjectStoreTests
 		using MemoryStream client = new();
 		await StreamTee.CopyAsync(source, client, handle.Stream, null, CancellationToken.None);
 
-		bool published = await store.PublishAsync(handle, "github", oid, CancellationToken.None);
+		PublishOutcome outcome = await store.PublishAsync(handle, "github", oid, CancellationToken.None);
 
 		CollectionAssert.AreEqual(content, client.ToArray(), "The client still gets every byte.");
-		Assert.IsFalse(published, "A staging file that missed a write is incomplete and must not publish.");
+		Assert.AreEqual(PublishOutcome.Incomplete, outcome, "A staging file that missed a write is incomplete and must not publish.");
 		Assert.IsFalse(store.Exists("github", oid));
 		Assert.IsFalse(fileSystem.File.Exists(stagingPath), "Staging must not survive a failed write.");
 	}
@@ -168,9 +168,9 @@ public class ObjectStoreTests
 		string stagingPath = second.Path;
 		await second.Stream.WriteAsync(content, CancellationToken.None);
 
-		bool published = await store.PublishAsync(second, "github", oid, CancellationToken.None);
+		PublishOutcome outcome = await store.PublishAsync(second, "github", oid, CancellationToken.None);
 
-		Assert.IsTrue(published);
+		Assert.AreEqual(PublishOutcome.AlreadyPresent, outcome);
 		Assert.IsFalse(fileSystem.File.Exists(stagingPath));
 	}
 
@@ -200,10 +200,10 @@ public class ObjectStoreTests
 				&& change.ChangeType == WatcherChangeTypes.Renamed
 				&& string.Equals(change.Path, fileSystem.Path.GetFullPath(destination), StringComparison.Ordinal));
 
-		bool published = await store.PublishAsync(handle, "github", oid, CancellationToken.None);
+		PublishOutcome outcome = await store.PublishAsync(handle, "github", oid, CancellationToken.None);
 
 		Assert.IsTrue(raced, "The other publisher never ran, so the race was not reproduced.");
-		Assert.IsTrue(published, "Losing the race to a byte-identical object is not a publish failure.");
+		Assert.AreEqual(PublishOutcome.AlreadyPresent, outcome, "Losing the race to a byte-identical object is not a publish failure.");
 		Assert.IsTrue(store.Exists("github", oid));
 		Assert.IsFalse(fileSystem.File.Exists(stagingPath), "Staging must not survive the race.");
 		CollectionAssert.DoesNotContain(
