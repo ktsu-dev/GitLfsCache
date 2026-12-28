@@ -1,10 +1,7 @@
-## v1.16.0 (minor)
+## v1.16.1-pre.1 (prerelease)
 
-Changes since v1.15.0:
+Changes since v1.16.0:
 
-- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/gitlfscache-125-store-write-failures ([@matt-edmondson](https://github.com/matt-edmondson))
-- Count a full or unwritable store as a store-write failure, not a verification failure [minor] (Claude)
-- Count only the bytes a ranged hit sends, and no hit for a 416 [patch] (Claude)
-- Merge remote-tracking branch 'origin/main' into fix/78-failure-keeps-lock-and-status (Claude)
-- Keep upstream's lock and throttle status on a failed lock item [patch] (Claude)
+- Bump Polyfill from 12.1.0 to 12.2.0 (dependabot[bot])
+- Bump the ktsu group with 4 updates (dependabot[bot])
 
