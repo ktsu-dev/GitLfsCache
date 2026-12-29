@@ -11,6 +11,8 @@ using Microsoft.Extensions.Configuration;
 [TestClass]
 public class ConfigReloadTests
 {
+	public TestContext TestContext { get; set; } = null!;
+
 	[TestMethod]
 	public void HostOptions_DefaultAppSettingsSources_DoNotReloadOnChange()
 	{
@@ -77,12 +79,15 @@ public class ConfigReloadTests
 			{
 				try
 				{
-					using HttpResponseMessage response = await client.GetAsync(new Uri($"http://127.0.0.1:{port}/"));
+					using HttpResponseMessage response = await client.GetAsync(new Uri($"http://127.0.0.1:{port}/"), TestContext.CancellationToken);
 					served = true;
 				}
-				catch (HttpRequestException)
+				catch (Exception ex) when (ex is HttpRequestException || (ex is TaskCanceledException && !TestContext.CancellationToken.IsCancellationRequested))
 				{
-					await Task.Delay(100);
+					// Not up yet. A host still starting can refuse the connection, or accept it and not
+					// answer within the client's timeout, which arrives as a canceled task instead. The
+					// test's own timeout is what gives up on a host that never answers.
+					await Task.Delay(100, TestContext.CancellationToken);
 				}
 			}
 
