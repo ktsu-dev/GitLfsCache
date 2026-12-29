@@ -1,0 +1,26 @@
+name: diag
+on:
+  push:
+    branches: [claude/diag-macos]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+      - name: loop
+        run: |
+          set +e
+          dotnet build GitLfsCache.Tests -c Release -v q | tail -3
+          dll=$(find GitLfsCache.Tests/bin/Release -name '*GitLfsCache.Tests.dll' | head -1); f=0
+          for i in $(seq 1 30); do dotnet exec $dll --filter "FullyQualifiedName~ConfigReloadTests" > out.txt 2>&1 || { f=$((f+1)); tail -20 out.txt; }; done
+          echo "RESULT failed $f of 30"; tail -5 out.txt
