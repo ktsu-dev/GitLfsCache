@@ -1,6 +1,8 @@
-## v1.16.1 (patch)
+## v1.16.2 (patch)
 
-Changes since v1.16.0:
+Changes since v1.16.1:
 
-- Keep waiting when the starting host accepts but does not answer yet (Claude)
+- Merge main into claude/gitlfscache-148-client-expiry-window (Claude)
+- Drop the .gitignore change the build wrote (Claude)
+- Pass upstream's action through when a token would expire within git-lfs's 5 s window [patch] (Claude)
 
