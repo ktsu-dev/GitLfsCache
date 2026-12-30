@@ -34,6 +34,12 @@ public sealed class BatchRewriter(
 	internal static readonly TimeSpan UpstreamExpiryMargin = TimeSpan.FromSeconds(30);
 
 	/// <summary>
+	/// How close to its expiry git-lfs refuses an action: <c>tq/transfer.go</c> treats one that expires
+	/// within this window as already expired and re-batches it.
+	/// </summary>
+	internal static readonly TimeSpan ClientExpiryWindow = TimeSpan.FromSeconds(5);
+
+	/// <summary>
 	/// Rewrites a batch response, leaving the input untouched.
 	/// </summary>
 	/// <param name="upstreamResponse">The parsed upstream response.</param>
@@ -143,10 +149,12 @@ public sealed class BatchRewriter(
 			? (int)Math.Max(0, Math.Floor((actionExpiresAt - now).TotalSeconds))
 			: expiresInSeconds;
 
-		// git-lfs reads an expires_in of zero as "never expires", so a token with no whole second left
-		// would be used at once and refused. Upstream's own href is the better bet: the client re-batches
-		// on its own terms if it has lapsed.
-		if (actionExpiresInSeconds <= 0)
+		// git-lfs refuses an action that expires within ClientExpiryWindow and re-batches it, up to 8
+		// times, before failing the transfer; it also reads an expires_in of zero as "never expires".
+		// A token that short would only ever be refused, even where upstream's own href, with the margin
+		// still in hand, would be accepted (ktsu-dev/GitLfsCache#148). Upstream's action is the better
+		// bet, passed through exactly as sent: the client re-batches on its own terms if it has lapsed.
+		if (actionExpiresInSeconds <= ClientExpiryWindow.TotalSeconds)
 		{
 			return;
 		}

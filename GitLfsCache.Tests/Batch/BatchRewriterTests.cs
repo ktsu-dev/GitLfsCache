@@ -210,7 +210,7 @@ public class BatchRewriterTests
 	[TestMethod]
 	[DataRow(",\"expires_in\":20", 10, DisplayName = "expires_in 20 s")]
 	[DataRow(",\"expires_in\":30", 15, DisplayName = "expires_in 30 s")]
-	[DataRow(",\"expires_at\":\"2026-08-18T12:00:10Z\"", 5, DisplayName = "expires_at 10 s ahead")]
+	[DataRow(",\"expires_at\":\"2026-08-18T12:00:12Z\"", 6, DisplayName = "expires_at 12 s ahead")]
 	public void Rewrite_UpstreamExpiresWithinTheMargin_IssuesALiveTokenWithAPositiveExpiry(string expiry, int expected)
 	{
 		(BatchRewriter rewriter, HrefTokenCodec codec) = Create();
@@ -225,7 +225,10 @@ public class BatchRewriterTests
 	[DataRow(",\"expires_in\":1", DisplayName = "expires_in 1 s")]
 	[DataRow(",\"expires_in\":-5", DisplayName = "negative expires_in")]
 	[DataRow(",\"expires_at\":\"2026-08-18T11:59:00Z\"", DisplayName = "expires_at in the past")]
-	public void Rewrite_UpstreamHasNoWholeSecondLeft_LeavesTheActionPointingAtUpstream(string expiry)
+	[DataRow(",\"expires_in\":10", DisplayName = "expires_in 10 s")]
+	[DataRow(",\"expires_in\":11", DisplayName = "expires_in 11 s")]
+	[DataRow(",\"expires_at\":\"2026-08-18T12:00:10Z\"", DisplayName = "expires_at 10 s ahead")]
+	public void Rewrite_TokenWouldExpireWithinTheClientWindow_LeavesTheActionPointingAtUpstream(string expiry)
 	{
 		(BatchRewriter rewriter, _) = Create();
 		JsonNode upstream = JsonNode.Parse(
@@ -239,33 +242,63 @@ public class BatchRewriterTests
 	}
 
 	[TestMethod]
-	[DataRow(0)]
-	[DataRow(1)]
-	[DataRow(2)]
-	[DataRow(3)]
-	[DataRow(10)]
-	[DataRow(31)]
-	[DataRow(59)]
-	[DataRow(60)]
-	[DataRow(61)]
-	public void Rewrite_AnyShortUpstreamExpiry_NeverAdvertisesANonPositiveExpiresIn(int seconds)
+	public void Rewrite_AnyShortUpstreamExpiry_PassesThroughOrAdvertisesMoreThanTheClientWindow()
 	{
+		// git-lfs refuses an action expiring within 5 s, so a proxy href with expires_in 1..5 would be
+		// re-batched until the transfer fails, even where upstream's own href would have been used
+		// (ktsu-dev/GitLfsCache#148). Every short expiry must leave upstream's action exactly as sent, or
+		// give the client a proxy href it will actually use.
 		(BatchRewriter rewriter, _) = Create();
 
-		foreach (string expiry in new[]
+		for (int seconds = 0; seconds <= 60; seconds++)
 		{
-			$",\"expires_in\":{seconds}",
-			$",\"expires_at\":\"{Now.AddSeconds(seconds):yyyy-MM-ddTHH:mm:ssZ}\"",
-		})
-		{
-			JsonObject action = FirstAction(rewriter.Rewrite(DownloadBatch(expiry), Context()), "download");
-
-			// An action left pointing at upstream carries upstream's own expiry, which is not the proxy's to vouch for.
-			if (action["href"]!.GetValue<string>().StartsWith("https://cache.example/", StringComparison.Ordinal))
+			foreach (string expiry in new[]
 			{
-				Assert.IsGreaterThan(0, action["expires_in"]!.GetValue<int>(), expiry);
+				$",\"expires_in\":{seconds}",
+				$",\"expires_at\":\"{Now.AddSeconds(seconds):yyyy-MM-ddTHH:mm:ssZ}\"",
+			})
+			{
+				JsonNode upstream = DownloadBatch(expiry);
+				JsonNode original = upstream.DeepClone();
+				JsonObject action = FirstAction(rewriter.Rewrite(upstream, Context()), "download");
+
+				if (action["href"]!.GetValue<string>().StartsWith("https://cache.example/", StringComparison.Ordinal))
+				{
+					Assert.IsGreaterThan(
+						(int)BatchRewriter.ClientExpiryWindow.TotalSeconds,
+						action["expires_in"]!.GetValue<int>(),
+						expiry);
+				}
+				else
+				{
+					Assert.IsTrue(JsonNode.DeepEquals(FirstAction(original, "download"), action), expiry);
+				}
 			}
 		}
+	}
+
+	[TestMethod]
+	public void Rewrite_UpstreamExpiresInTenSeconds_LeavesTheActionPointingAtUpstream()
+	{
+		// Halving 10 s would give the client expires_in 5, which git-lfs treats as already expired.
+		(BatchRewriter rewriter, _) = Create();
+
+		JsonObject action = FirstAction(rewriter.Rewrite(DownloadBatch(",\"expires_in\":10"), Context()), "download");
+
+		Assert.AreEqual("https://upstream.example/aa", action["href"]!.GetValue<string>());
+		Assert.AreEqual(10, action["expires_in"]!.GetValue<int>());
+	}
+
+	[TestMethod]
+	public void Rewrite_UpstreamExpiresInFortySeconds_StillProxiesAndExpiresFirst()
+	{
+		(BatchRewriter rewriter, HrefTokenCodec codec) = Create();
+
+		JsonObject action = FirstAction(rewriter.Rewrite(DownloadBatch(",\"expires_in\":40"), Context()), "download");
+
+		Assert.StartsWith("https://cache.example/", action["href"]!.GetValue<string>());
+		Assert.IsGreaterThan((int)BatchRewriter.ClientExpiryWindow.TotalSeconds, action["expires_in"]!.GetValue<int>());
+		Assert.IsLessThan(Now.AddSeconds(40), Decode(codec, action).ExpiresAt);
 	}
 
 	[TestMethod]
