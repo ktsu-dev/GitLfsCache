@@ -1,8 +1,6 @@
-## v1.16.2 (patch)
+## v1.16.3-pre.1 (prerelease)
 
-Changes since v1.16.1:
+Changes since v1.16.2:
 
-- Merge main into claude/gitlfscache-148-client-expiry-window (Claude)
-- Drop the .gitignore change the build wrote (Claude)
-- Pass upstream's action through when a token would expire within git-lfs's 5 s window [patch] (Claude)
+- Bump the ktsu group with 2 updates (dependabot[bot])
 
